@@ -46,45 +46,18 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ### Tool
 
-```ts
-import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { getLocApiService } from '@/services/loc-api/loc-api-service.js';
+Use [libofcongress_search_items](src/mcp-server/tools/definitions/libofcongress-search-items.tool.ts) for a complete example of input validation, filters, typed errors, enrichment and text rendering. An empty result is a successful response with a notice. Preserve each notice when a request also exceeds the page cap.
 
-export const locSearchItems = tool('libofcongress_search_items', {
-  description: 'Search the Library of Congress digital collections by keyword with format, date range, subject heading, and geographic location filters.',
-  annotations: { readOnlyHint: true, openWorldHint: true },
-  input: z.object({
-    query: z.string().min(1).describe('Full-text search across metadata and available descriptive text.'),
-    format: z.enum(['photo', 'map', 'newspaper', 'manuscript', 'audio', 'film', 'book', 'notated-music']).optional().describe('Material type filter.'),
-    limit: z.number().int().min(1).default(25).describe('Results per page. Default 25. A limit above 100 returns up to 100 results.'),
-    page: z.number().int().min(1).default(1).describe('1-indexed page number.'),
-  }),
-  output: z.object({
-    items: z.array(z.object({
-      id: z.string().describe('LOC item ID — pass to libofcongress_get_item for full metadata.'),
-      title: z.string().describe('Item title.'),
-      url: z.string().describe('LOC item URL.'),
-    })).describe('Item summaries matching the search query and filters.'),
-    total: z.number().describe('Total number of matching items across all pages.'),
-    has_next: z.boolean().describe('True when more pages are available after this one.'),
-  }),
-  errors: [
-    { reason: 'empty_results', code: JsonRpcErrorCode.NotFound,
-      when: 'No items matched the query and filters.',
-      recovery: 'Broaden the query, widen the date range, or use libofcongress_search_subjects to find the correct subject heading spelling.' },
-  ],
-  async handler(input, ctx) {
-    ctx.log.info('libofcongress_search_items', { query: input.query, page: input.page });
-    const svc = getLocApiService();
-    const result = await svc.search({ query: input.query, limit: input.limit, page: input.page }, ctx);
-    return { items: result.items, total: result.pagination.total, has_next: result.pagination.hasNext };
-  },
-  format: (result) => [{
-    type: 'text',
-    text: result.items.map(i => `**${i.title}** (${i.id})\n${i.url}`).join('\n\n'),
-  }],
-});
+Apply the cap once before the service call. Register `limitExceeded` in the tool's error contract. The search default is 25 and the cap is 250. With `LOC_CLAMP_LIMITS=false`, a larger request fails before lookup.
+
+```ts
+const effectiveLimit = pageLimitFor(ctx, TOOL_NAME, input.limit, LOC_MAX_PAGE_SIZE);
+// Send effectiveLimit as the upstream limit and use the returned pagination.
+const addNotice = noticeWriter(ctx);
+if (effectiveLimit < input.limit) {
+  ctx.enrich({ effectiveLimit });
+  addNotice(pageSizeClampNotice(input.limit, effectiveLimit, page, result.items.length > 0 && hasNext));
+}
 ```
 
 ### Resource
@@ -111,16 +84,18 @@ export const locItemResource = resource('libofcongress://item/{+item_id}', {
 ```ts
 // src/config/server-config.ts
 import { z } from '@cyanheads/mcp-ts-core';
-import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
+import { config, parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
 
 const ServerConfigSchema = z.object({
-  userAgent: z.string().default('libofcongress-mcp-server/0.6.2').describe('User-Agent header for LOC API requests.'),
+  clampLimits: z.stringbool().default(true).describe('Serve oversized requests at the cap.'),
+  userAgent: z.string().default(() => `libofcongress-mcp-server/${config.mcpServerVersion}`).describe('User-Agent header for LOC API requests.'),
   requestDelayMs: z.coerce.number().default(3100).describe('Delay in ms between LOC API requests.'),
 });
 
 let _config: z.infer<typeof ServerConfigSchema> | undefined;
 export function getServerConfig() {
   _config ??= parseEnvConfig(ServerConfigSchema, {
+    clampLimits: 'LOC_CLAMP_LIMITS',
     userAgent: 'LOC_USER_AGENT',
     requestDelayMs: 'LOC_REQUEST_DELAY_MS',
   });
@@ -236,9 +211,10 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 src/
   index.ts                              # createApp() entry point — registers tools, resource, and initializes services
   config/
-    server-config.ts                    # LOC_USER_AGENT and LOC_REQUEST_DELAY_MS (Zod schema)
+    server-config.ts                    # LOC_USER_AGENT, LOC_REQUEST_DELAY_MS and LOC_CLAMP_LIMITS
   services/
     http.ts                             # Shared per-call 50 s time budget, retry predicate, budget-bounded body read
+    page-limit.ts                       # Page-size caps, strict validation and clamp telemetry
     loc-api/
       loc-api-service.ts               # LOC JSON API client — www.loc.gov request queue, search, item fetch, page text (newspaper, book, manuscript)
       date-range.ts                     # `dates` range grammar — bound parsing, open-side fills, range checks

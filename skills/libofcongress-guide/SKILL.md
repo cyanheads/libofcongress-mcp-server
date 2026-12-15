@@ -4,7 +4,7 @@ description: Follow collection, item, and page identifiers with libofcongress_* 
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -41,18 +41,26 @@ Discover candidates → resolve the returned item or page identifier → inspect
 
 Use `libofcongress_search_newspapers` with a bounded date range and ascending date order. Relevance order does not establish the earliest report. Read candidate passages with `libofcongress_get_newspaper_page`, then omit passage matching when the full page is needed. For a continued article, pass the page's `item_id` to `libofcongress_get_item` and choose the continuation from its page inventory.
 
-Passage matching reads space-separated words as independent terms; double quotes make one phrase. For example, `earthquake "san francisco"` finds either term, not necessarily both together. Matching is case-insensitive literal text with whitespace normalized. A search URL's query is not automatically used for passage matching. When a notice says some occurrences fall outside the returned passages, request the full page or narrow the terms.
+Pass the terms explicitly as `match`. The page reader ignores the query embedded in the URL. Matching is literal and case-insensitive, with whitespace normalized. Double quotes group a phrase, so `earthquake "san francisco"` finds either term. Empty quotes alone fail with `invalid_match`.
+
+To read every passage, send `next_match_offset` back as `match_offset` with the same `page_url` and `match`. One passage can cover several hits. The first group favors rarer terms, so a later response can quote an earlier part of the page. Read the full text to reconstruct the article in order.
 
 ### Explore a collection or subject
 
 Resolve the collection with `libofcongress_browse_collections`, then search inside its returned slug. Use `"*"` to browse without a keyword, and combine collection scope with a material format when needed. Retrieve metadata only for item rows; route newspaper page rows to page text.
 
-For subject-led discovery, resolve LCSH wording with `libofcongress_search_subjects`, or use facet terms already returned by an item search. Follow `next_offset` when more headings remain. A heading's subdivisions become subject terms that must all match; date qualifiers in the heading do not replace an explicit date filter.
+For subject-led discovery, resolve LCSH wording with `libofcongress_search_subjects`, or use facet terms already returned by an item search. A leading hyphen excludes a word (`-jazz`). Follow `next_offset` when more headings remain. A heading's subdivisions become subject terms that must all match. Date qualifiers in the heading do not replace an explicit date filter.
+
+For a survey, ask `libofcongress_search_items` for `include_facets` once. To narrow a follow-up, copy a `format` key or the year bounds from a date band when present. Some formats have only a display value, and monthly bands cannot be passed to the year filter. A record spanning several periods can count in each. Use `total` for the overall count and run a filtered search to measure a particular format in a period.
 
 ### Read a book or manuscript
 
-To find a name or phrase across a digitized book, pass it as `match` to `libofcongress_get_item`. Follow `next_match_offset` with the same item and terms. A sequence number can recur across volumes, so cite the returned `page_url`. Check the notices before reporting a total. Counts cover only the resources searched, and absent counts mean the search could not establish a result. Read the page around a hit before quoting it. The book and page text can differ in spacing and punctuation.
+To find a name or phrase across a digitized book, pass it as `match` to `libofcongress_get_item`. Follow `next_match_offset` as `match_offset` with the same item and terms. This offset counts matching pages. A sequence number can recur across volumes, so cite the returned `page_url`. Counts cover only the pages searched. Absent counts mean the search could not establish a result. Follow the retry notice after an interrupted scan. If an earlier volume failed, restart at zero for full coverage because its recovery can shift later offsets.
+
+To check a quotation or read beyond an item preview, use `libofcongress_get_newspaper_page` with that `page_url`, the same `match` and `match_offset: 0`. The page text can differ from the book index in spacing and punctuation. For a bare resource link, check the first-page notice and choose the intended page from the item inventory before citing it.
 
 For pages outside the search coverage, follow `next_page_offset` through the inventory. Read pages marked `has_text` with `libofcongress_get_newspaper_page`, despite its newspaper name. For a resource marked `has_transcription`, any page can return the same document transcription, even if `has_text` is false. If `text_scope` is `document`, read it once.
 
-For a long read, omit `match` and choose a `text_limit`. Keep the same page URL, use each `next_offset` as `text_offset` and concatenate the parts without adding spaces or line breaks. For citations, use the item's contributors, title, imprint and cataloged date, retaining uncertainty when a field is absent.
+If a listed page returns `page_not_found`, repeat the same item window with `include_files: true`. Look in that page’s `files` for a `.txt` download. `has_text` means LOC lists a text file even when the page link fails.
+
+For a long read, omit `match` and choose a `text_limit`. Keep the same page URL, use each `next_offset` as `text_offset` and concatenate the parts without adding spaces or line breaks. For citations, use the item's contributors, title, imprint and cataloged date, retaining uncertainty when a field is absent. Keep both ends of a date range at the precision supplied and retain the entire `call_number` so the citation includes any box or reel.

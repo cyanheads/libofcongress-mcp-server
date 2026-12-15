@@ -1,6 +1,6 @@
 # libofcongress-mcp-server - Directory Structure
 
-Generated on: 2026-12-15 00:18:11
+Generated on: 2026-12-15 08:11:21
 
 ```text
 libofcongress-mcp-server/
@@ -178,7 +178,8 @@ libofcongress-mcp-server/
 │   │   │   ├── subject-terms.ts
 │   │   │   ├── tei-text.ts
 │   │   │   └── types.ts
-│   │   └── http.ts
+│   │   ├── http.ts
+│   │   └── page-limit.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
@@ -227,6 +228,7 @@ libofcongress-mcp-server/
 │       ├── libofcongress-search-subjects.tool.test.ts
 │       ├── loc-upstream-failure-reasons.test.ts
 │       ├── notices.test.ts
+│       ├── page-limits.test.ts
 │       └── render-text.test.ts
 ├── .dockerignore
 ├── .env.example

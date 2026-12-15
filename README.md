@@ -58,12 +58,15 @@ All resource data is also reachable via `libofcongress_get_item`. Use `libofcong
 
 Use `q`, `keyword`, or `keywords` for `query` on the four tools that accept it. Newspaper searches also accept `date1` or `start_date` for `date_start` and `date2` or `end_date` for `date_end`. Item lookups accept `id` for `item_id` and page reads accept `url` for `page_url`. Send only one name for each input.
 
+By default, a request above a page cap returns the capped window with a notice and `effectiveLimit` (`effectivePageLimit` for `page_limit`). Keep that size on subsequent pages. Set `LOC_CLAMP_LIMITS=false` to reject over-cap requests before lookup.
+
 ### `libofcongress_search_items` <sub>tool</sub>
 
-- Filters: eight material formats (`photo`, `map`, `newspaper`, `manuscript`, `audio`, `film`, `book`, `notated-music`), inclusive year range (`date_start`/`date_end`), `subject` (an LCSH heading from `libofcongress_search_subjects` or a facet term), location, `contributor` (a name as LOC indexes it, without dates or roles), and `collection_slug` (from `libofcongress_browse_collections`, combinable with `format`); up to 100 results per page — a larger `limit` is served as 100 with `effectiveLimit` and a notice
+- Filters: eight material formats (`photo`, `map`, `newspaper`, `manuscript`, `audio`, `film`, `book`, `notated-music`), inclusive year range (`date_start`/`date_end`), `subject` (an LCSH heading from `libofcongress_search_subjects` or a facet term), location, `contributor` (a name as LOC indexes it, without dates or roles), and `collection_slug` (from `libofcongress_browse_collections`, combinable with `format`). Pages default to 25 results and hold up to 250
 - Use `query: "*"` to browse without a keyword. `sort` accepts `relevance` (default), `date` (oldest first), or `date_desc` (newest first); `effectiveSort` echoes the order LOC applies before pagination
 - Each result carries `date` as LOC catalogs it and `is_item`: `true` for catalog items whose `id` resolves via `libofcongress_get_item`, `false` for other resources. Newspaper rows include `page_url` for `libofcongress_get_newspaper_page`; retired catalog links carry `link_notice` and retain their original URL. Other non-item rows can be opened at `url`. `contributor_terms` lists the contributors LOC credits a row with, in the form the `contributor` filter accepts
-- `include_facets: true` adds `subject_facets`, `location_facets`, and `contributor_facets` (LOC's top 10 terms across all matches, each with its item count); off by default since it slows every search. A zero-result notice names the subject terms, location, and contributor applied
+- `include_facets: true` adds `subject_facets`, `location_facets`, and `contributor_facets` (LOC's top 10 terms in each), plus `format_facets` and `date_facets`. Use a bucket's `format` key or its `date_start` and `date_end` years when provided. A record can count in several date bands. Monthly bands have no year bounds. Facets cost extra search time and default to off
+- A zero-result notice names the subject terms, location, and contributor applied. Use a returned collection slug. `.` and `..` fail as `invalid_collection_slug`
 - A subject, location, or contributor value with `|` inside it is rejected as `invalid_filter_value` (a `|` at either end is dropped); a query LOC refuses as too long fails as `query_too_long`
 
 ---
@@ -72,15 +75,16 @@ Use `q`, `keyword`, or `keywords` for `query` on the four tools that accept it. 
 
 - Takes a search result's `id` (simple or multi-segment, e.g. `sn95047246/1935-09-05/ed-1`), a loc.gov item link, or an `lccn.loc.gov` permalink; any other URL is rejected as `invalid_item_id` before any request
 - Returns the `imprint`, contributors with roles and `contributor_terms` (the names the search `contributor` filter accepts), LCSH `subject_headings`, `subject_terms` (the lowercase terms the search `subject` filter accepts), notes, summary, languages, locations, `rights_information` as plain text, physical description, call number, former IDs, formats, and `access_restricted`; fields absent upstream are omitted
+- `call_number` and `physical_description` retain every entry in catalog order, joined with ` | `. Search results and item records preserve the precision of each end of a compact date range, such as `1860/1942`
 - To find pages that mention a term, pass `match` with the same syntax as a page search. For example, `{"item_id":"28029803","match":"gettysburg"}` searches the book independently of `page_offset`. Each entry in `text_matches` gives the page URL, sequence, hit count and passages. Follow `next_match_offset` as `match_offset` for the next ten matching pages
-- `match_count` and `match_page_total` count hits and pages across the resources searched. Check notices for skipped resources. If none could be searched, the match fields are absent
-- `resources` lists every digital resource with its page count, `image`, `pdf`, `audio` (MP3), `video` (MP4), and `download_restricted`; a recording, tape side, or film reel LOC sends with only its media file has no `url` and no pages. `has_transcription` marks a resource whose document has one transcription, which `libofcongress_get_newspaper_page` returns for any of its pages. `pages` lists 50 pages at a time by default (`page_offset`, `page_limit`, `page_total`, `next_page_offset`; at most 100 per call — a larger `page_limit` is served as 100 with `effectivePageLimit` and a notice), each with a `page_url` and `has_text` that read through `libofcongress_get_newspaper_page`. `include_files: true` adds each page's download URLs
+- `match_count` and `match_page_total` cover only the pages scanned. If no pages could be searched, the match fields are absent. After an interruption, follow the retry offset in the notice. If an earlier volume failed, restart at zero for full coverage because new matches can shift later offsets
+- `resources` lists every digital resource with its page count, `image`, `pdf`, `audio` (MP3), `video` (MP4), and `download_restricted`; a recording, tape side, or film reel LOC sends with only its media file has no `url` and no pages. `has_transcription` marks a resource whose document has one transcription, which `libofcongress_get_newspaper_page` returns for any of its pages. `pages` lists 50 pages at a time by default (`page_offset`, `page_limit`, `page_total`, `next_page_offset`; up to 1,000 per call), each with a `page_url` for `libofcongress_get_newspaper_page`. `has_text` means LOC lists a text file. If the page URL fails, use `include_files: true` to look for a `.txt` download
 
 ---
 
 ### `libofcongress_search_newspapers` <sub>tool</sub>
 
-- Filters: keyword, inclusive date range down to the day (`date_start`/`date_end` take an integer year or a `YYYY`, `YYYY-MM`, or `YYYY-MM-DD` string), indexed state/province (full name or supported US postal code), newspaper title (the exact `newspaper_title` of a search result), and `language` (as LOC indexes it, e.g. `german`; a bilingual page matches each of its languages); up to 100 results per page — a larger `limit` is served as 100 with `effectiveLimit` and a notice
+- Filters: keyword, inclusive date range down to the day (`date_start`/`date_end` take an integer year or a `YYYY`, `YYYY-MM`, or `YYYY-MM-DD` string), indexed state/province (full name or supported US postal code), newspaper title (the exact `newspaper_title` of a search result), and `language` (as LOC indexes it, e.g. `german`; a bilingual page matches each of its languages). Pages default to 25 results and hold up to 250
 - `sort` accepts `relevance` (default), `date` (oldest first), or `date_desc` (newest first); `effectiveSort` echoes the applied order
 - Each result carries the opening ~500 characters of the page's OCR text, `states`, `languages`, and the `url` that `libofcongress_get_newspaper_page` takes verbatim
 - `include_facets: true` adds `newspaper_title_facets`, `state_facets`, and `language_facets` (LOC's top 10 values across all matches, each with LOC's page count), the values the `newspaper_title`, `state`, and `language` filters accept unchanged; off by default since LOC's facet block is large. A `|` inside a filter value is rejected as `invalid_filter_value` (one at either end is dropped); a query LOC refuses as too long fails as `query_too_long`
@@ -90,17 +94,19 @@ Use `q`, `keyword`, or `keywords` for `query` on the four tools that accept it. 
 
 ### `libofcongress_get_newspaper_page` <sub>tool</sub>
 
-- Takes the `url` from a `libofcongress_search_newspapers` result, or a `pages[].page_url` from `libofcongress_get_item` (newspaper, book, and manuscript pages alike), plus Chronicling America page links; a link that names no single page, any other host, or a malformed path or `sp` is rejected as `invalid_page_url` before any request
+- Use the `url` from a `libofcongress_search_newspapers` result, a `page_url` from `libofcongress_get_item`, or a Chronicling America page link. Other hosts, malformed paths and invalid or conflicting `sp` or `seq-N` selectors fail as `invalid_page_url` before any request
+- Bare LOC resource links read the first page. When LOC supplies a positive page count, `sequence` is 1. For multiple pages, a notice explains how to select a different page
 - Returns the page's text as `ocr_text` with `newspaper_title`, `date`, `place_of_publication`, `states`, `edition`, `sequence`, `segment_count`, `item_title`, and `item_id` (pass it to `libofcongress_get_item` to list the item's pages). `ocr_available: false` marks an image-only page, and a `notice` explains an empty result: the text service did not answer (retry), the body could not be read as text, or the page is blank
 - Read long texts in parts with `text_limit` and zero-based `text_offset`, both in Unicode code points. Use `next_offset` on the same page to continue. `text_total` gives the full length when known. Omit both inputs for the whole text, and use `match` separately
 - A manuscript or printed pamphlet LOC transcribed as one document (the Lincoln papers, for one) returns that transcription as `ocr_text` on any of its pages (in full by default), `text_scope: "document"`, with `text_attribution` when LOC names a transcriber; a page with a text service of its own is `text_scope: "page"`. A manuscript's transcription omits the editors' notes and the wording the writer canceled
-- `match` returns only the passages around a term — pass the query you searched with. Space-separated words are separate terms and a double-quoted span is one phrase, matched case-insensitively. `matches` holds up to 10 passages of about 300 characters either side of each occurrence, `match_count` counts every occurrence, and `ocr_text` is empty; a notice says when nothing matched or some occurrences fall outside the passages. If text retrieval fails, both match fields are absent because the result is unknown; blank and image-only pages still report zero
+- `match` searches case-insensitively for any word or double-quoted phrase. Empty quotes alone fail as `invalid_match` on both page and item reads. Under `match`, `ocr_text` is empty and `match_count` counts occurrences. Blank and image-only pages give zero. A retrieval failure leaves `matches` and `match_count` absent
+- `matches` returns up to ten passages by default. Set `match_limit` for a different window, or pass `next_match_offset` as `match_offset` with the same URL and terms. The first group favors rarer terms. Remaining passages follow in page order. Each has about 300 characters of context on each side, with overlapping windows merged up to 1,200 characters. To continue from an item preview, start the page search at offset zero
 
 ---
 
 ### `libofcongress_search_subjects` <sub>tool</sub>
 
-- Search by keyword for authorized LCSH labels (`label`) and stable LOC identifiers (`uri`). The default `limit` is 10. Requests above 250 return up to 250 headings with `effectiveLimit` and a notice
+- Search by keyword for authorized LCSH labels (`label`) and stable LOC identifiers (`uri`). Include a letter or number in any script, or use `*` to browse. A leading hyphen excludes a word (`-jazz`). Standalone punctuation or a query rejected with HTTP 400 gives `invalid_query`. The default `limit` is 10 and the cap is 250
 - Start at `offset: 0` (default), then pass `next_offset` to continue. `total` counts this page's headings; the final or past-end page omits `next_offset`. A past-end offset succeeds empty with a recovery notice
 - An exact match from the first 50 results moves to the start. Subsequent offsets and changed limits preserve that ordering while the upstream results remain unchanged
 - Pass the label verbatim as `libofcongress_search_items`'s `subject` filter. A partial word (`aerial photog`) falls back to headings that begin with it
@@ -109,7 +115,7 @@ Use `q`, `keyword`, or `keywords` for `query` on the four tools that accept it. 
 
 ### `libofcongress_browse_collections` <sub>tool</sub>
 
-- Optional keyword filter on collection name and description; up to 100 collections per page — a larger `limit` is served as a 100-collection page with `effectiveLimit` and a notice
+- Optionally filter by keyword on collection name and description. Pages default to 25 collections and hold up to 1,000
 - Each collection carries a `slug` for `libofcongress_search_items`'s `collection_slug` (taken from the loc.gov route, not derivable from the title); `item_count` is approximate and omitted when LOC doesn't provide it
 - A keyword LOC refuses as too long fails as `query_too_long`
 
@@ -129,6 +135,7 @@ Library of Congress-specific:
 - Request queue in front of `www.loc.gov`: calls start in arrival order, at least `LOC_REQUEST_DELAY_MS` apart (default 3100ms, ~19 req/min), never exceeding LOC's 20 per minute. A call that cannot start in time fails as `server_busy` with `retryAfter`
 - Rate-limit handling: a 429 triggers LOC's 1-hour block, and calls fail without sending anything until it lifts (never retried); a Cloudflare challenge or HTML page instead of JSON fails as `upstream_unavailable` with `retryAfter: 60`. `libofcongress_search_subjects` (`id.loc.gov`) is unaffected
 - The 50-second budget covers queue wait, retries and all text reads. A timeout on the main request returns `request_timed_out`. On the `www.loc.gov` tools, try the same call once more. Other upstream failures return `upstream_unavailable` with a recovery hint
+- For a plain HTTP 503 on item search, newspaper search, or collection browsing, retry once unchanged. If it recurs, narrow the search or lower `limit`. If that fails too, wait a few minutes
 - For an item lookup, LOC can return HTTP 503 for a missing ID. The tool and item resource recheck a plain 503 once if the budget still allows it. If it persists, verify the ID with `libofcongress_search_items` before retrying later
 - Pages past the end of the results or past the retrieval ceiling return an empty result with a notice, not an error
 - Newspaper OCR is surfaced as-is; 19th-century or degraded pages may contain garbled text
@@ -177,6 +184,7 @@ All configuration is validated at startup via Zod schemas in `src/config/server-
 |:---------|:------------|:--------|
 | `LOC_USER_AGENT` | User-Agent header sent with LOC API requests. LOC recommends a descriptive value for polite access. | `libofcongress-mcp-server/0.6.2` |
 | `LOC_REQUEST_DELAY_MS` | Delay in milliseconds between LOC API requests to stay under the 20 req/min rate limit. | `3100` |
+| `LOC_CLAMP_LIMITS` | Serve oversized `limit` and `page_limit` requests at the cap, with a notice, log entry, and counter. Set to `false` for strict validation. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | Port for HTTP server. | `3010` |
 | `MCP_AUTH_MODE` | Auth mode: `none`, `jwt`, or `oauth`. | `none` |
@@ -206,7 +214,7 @@ Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
 git clone https://github.com/cyanheads/libofcongress-mcp-server.git
 cd libofcongress-mcp-server && bun install
 cp .env.example .env
-# Optionally set LOC_USER_AGENT or LOC_REQUEST_DELAY_MS.
+# Optionally set LOC_USER_AGENT, LOC_REQUEST_DELAY_MS or LOC_CLAMP_LIMITS.
 ```
 
 - **Build and run:**
@@ -242,7 +250,7 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 | Directory | Purpose |
 |:----------|:--------|
 | `src/index.ts` | `createApp()` entry point — registers tools, resource, and initializes services. |
-| `src/config` | Server-specific environment variable parsing (`LOC_USER_AGENT`, `LOC_REQUEST_DELAY_MS`). |
+| `src/config` | Server-specific environment variable parsing (`LOC_USER_AGENT`, `LOC_REQUEST_DELAY_MS`, `LOC_CLAMP_LIMITS`). |
 | `src/mcp-server/tools` | Tool definitions (`*.tool.ts`) — six LOC tools. |
 | `src/mcp-server/resources` | Resource definitions — `libofcongress://item/{+item_id}`. |
 | `src/services/loc-api` | `LocApiService` wrapping `www.loc.gov` — search, item fetch, page text, collection browser. |
