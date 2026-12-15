@@ -181,6 +181,81 @@ describe('www.loc.gov request pacing', () => {
     ]);
   });
 
+  it('paces the item recheck and ends a stalled recheck at the original deadline', async () => {
+    const fetchSpy = vi
+      .fn((_url: string, init?: RequestInit) => hangUntilAborted(init))
+      .mockResolvedValueOnce(jsonResponse('', 503));
+    vi.stubGlobal('fetch', fetchSpy);
+    const svc = await pacedService(3_100);
+    const call = track(svc.getItem('2026160061', createMockContext()));
+    await vi.advanceTimersByTimeAsync(3_099);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(46_899);
+    expect(call.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(call.error).toMatchObject({ code: JsonRpcErrorCode.Timeout });
+  });
+
+  it('does not send an item recheck once less than the dispatch reserve remains', async () => {
+    const fetchSpy = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20_001));
+      return jsonResponse('', 503);
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const svc = await pacedService(0);
+    const call = track(svc.getItem('2026160061', createMockContext()));
+    await vi.advanceTimersByTimeAsync(20_001);
+    expect(call.error).toMatchObject({
+      data: {
+        reason: 'upstream_unavailable',
+        status: 503,
+        recovery: { hint: expect.stringContaining('libofcongress_search_items') },
+      },
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts the first queue wait against the reserve for an item recheck', async () => {
+    const fetchSpy = vi
+      .fn(async () => jsonResponse('', 503))
+      .mockResolvedValueOnce(jsonResponse(SEARCH_BODY));
+    vi.stubGlobal('fetch', fetchSpy);
+    const svc = await pacedService(11_000);
+    await svc.search({ query: 'warmup' }, createMockContext());
+    const call = track(svc.getItem('2026160061', createMockContext()));
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(call.error).toMatchObject({ data: { reason: 'pacer_shed', retryAfter: 11 } });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('removes a cancelled item recheck from the queue', async () => {
+    const fetchSpy = vi.fn(async () => jsonResponse('', 503));
+    vi.stubGlobal('fetch', fetchSpy);
+    const svc = await pacedService(3_100);
+    const controller = new AbortController();
+    const call = track(svc.getItem('2026160061', createMockContext({ signal: controller.signal })));
+    await vi.advanceTimersByTimeAsync(1);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(call.error).toMatchObject({ name: 'AbortError' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps one item recheck across a network fault between 503s', async () => {
+    const fetchSpy = vi
+      .fn(async () => jsonResponse('', 503))
+      .mockResolvedValueOnce(jsonResponse('', 503))
+      .mockRejectedValueOnce(new TypeError('connection reset'));
+    vi.stubGlobal('fetch', fetchSpy);
+    const svc = await pacedService(0);
+    const call = track(svc.getItem('2026160061', createMockContext()));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(call.error).toMatchObject({ data: { reason: 'upstream_unavailable', status: 503 } });
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+  });
+
   it('re-queues a retry through the pacer behind callers already waiting', async () => {
     const t0 = Date.now();
     const starts: { q: string | null; at: number }[] = [];

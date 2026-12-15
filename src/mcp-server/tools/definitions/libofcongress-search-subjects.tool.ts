@@ -17,6 +17,7 @@ export const locSearchSubjects = tool('libofcongress_search_subjects', {
   description:
     'Search Library of Congress Subject Headings (LCSH) by keyword. Returns authorized subject headings and their URIs in a stable paged order, promoting an exact match from the first 50 results to the start; a partial word with no keyword match returns the headings that begin with it. Use the returned label as the subject filter in libofcongress_search_items — LCSH uses precise, standardized terms that differ from natural language (e.g., "World War, 1939-1945" not "World War II"; "Aerial photography" not "Photography, Aerial"). Running this tool before a subject-filtered libofcongress_search_items dramatically improves result quality.',
   annotations: { readOnlyHint: true, openWorldHint: true },
+  inputAliases: { q: 'query', keyword: 'query', keywords: 'query' },
   input: z.object({
     query: z
       .string()
@@ -29,10 +30,9 @@ export const locSearchSubjects = tool('libofcongress_search_subjects', {
       .number()
       .int()
       .min(1)
-      .max(1000)
       .default(10)
       .describe(
-        'Maximum number of subject headings to return. Default 10. A call returns at most 250 headings; a larger limit (up to 1000) returns up to 250.',
+        `Subject headings to return. Default 10. Larger requests return at most ${MAX_HEADINGS_PER_CALL} headings per call.`,
       ),
     offset: z
       .number()

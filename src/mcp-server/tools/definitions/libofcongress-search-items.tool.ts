@@ -32,6 +32,7 @@ export const locSearchItems = tool('libofcongress_search_items', {
   description:
     'Search the Library of Congress digital collections by keyword. Optionally filter by material format (photos, maps, newspapers, audio, etc.), date range, subject heading, geographic location, or contributor (a creator, photographer, author, or other credited name), or scope the search to a single curated collection with collection_slug. Returns item summaries with titles, dates, descriptions, LOC IDs, format tags, and the contributors LOC credits. Each result carries is_item: pass the id of a result where is_item is true to libofcongress_get_item for full metadata. Non-item resources include collections, exhibit and research-guide pages, newspaper pages, catalog.loc.gov records, and hdl.loc.gov finding aids. When page_url is present, pass it to libofcongress_get_newspaper_page, optionally using the search query as match; its item_id identifies the issue. A link_notice warns that a retired catalog URL no longer opens its record; otherwise follow a non-item url. Use libofcongress_search_subjects to find an LCSH heading for the subject filter. To discover the subject, location, and contributor values the filters accept for a search, set include_facets to get its top subject_facets, location_facets, and contributor_facets.',
   annotations: { readOnlyHint: true, openWorldHint: true },
+  inputAliases: { q: 'query', keyword: 'query', keywords: 'query' },
   input: z.object({
     query: z
       .string()
@@ -98,10 +99,9 @@ export const locSearchItems = tool('libofcongress_search_items', {
       .number()
       .int()
       .min(1)
-      .max(1000)
       .default(25)
       .describe(
-        'Results per page. Default 25. A page holds at most 100 results: a larger limit (up to 1000) is served as a 100-result page, and page then counts 100-result pages.',
+        `Results per page. Default 25. Larger requests use at most ${LOC_MAX_PAGE_SIZE} results per page. Page numbers follow the served page size.`,
       ),
     page: z
       .number()

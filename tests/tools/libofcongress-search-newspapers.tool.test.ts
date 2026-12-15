@@ -1069,29 +1069,35 @@ describe('locSearchNewspapers', () => {
     expect(() => locSearchNewspapers.input.parse({ query: 'test', limit: 0 })).toThrow();
   });
 
-  it('accepts limit up to 1000 and rejects limit=1001 at schema level (hard ceiling)', () => {
+  it('accepts limits above the per-call cap', () => {
     expect(locSearchNewspapers.input.parse({ query: 'test', limit: 1000 }).limit).toBe(1000);
-    expect(() => locSearchNewspapers.input.parse({ query: 'test', limit: 1001 })).toThrow();
+    expect(locSearchNewspapers.input.parse({ query: 'test', limit: 1001 }).limit).toBe(1001);
   });
 
-  it('serves a limit above 100 as a 100-result page, combining the clamp and ceiling notices on both surfaces', async () => {
-    const fetchSpy = mockFetch(
-      makeNewspaperSearchResponse({ pagination: { of: 22814055, total: 228141, perpage: 100 } }),
-    );
-    vi.stubGlobal('fetch', fetchSpy);
+  it.each([150, 5000])(
+    'serves limit %i as a 100-result page, combining the clamp and ceiling notices on both surfaces',
+    async (limit) => {
+      const fetchSpy = mockFetch(
+        makeNewspaperSearchResponse({ pagination: { of: 22814055, total: 228141, perpage: 100 } }),
+      );
+      vi.stubGlobal('fetch', fetchSpy);
 
-    const result = await runToolContract(locSearchNewspapers, { query: 'the', limit: 150 });
+      const result = await runToolContract(locSearchNewspapers, { query: 'the', limit });
 
-    expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('100');
-    const sc = structured(result);
-    expect(sc).toMatchObject({ page: 1, pages: 1000, has_next: true, effectiveLimit: 100 });
-    const notice = String(sc.notice);
-    expect(notice).toMatch(
-      /^Requested limit 150 exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages\. Request page 2 with limit 100 for the next results\. /,
-    );
-    expect(notice).toContain('LOC pages through only the first ~100,000');
-    expect(renderedContentText(result)).toContain(notice);
-  });
+      expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('100');
+      const sc = structured(result);
+      expect(sc).toMatchObject({ page: 1, pages: 1000, has_next: true, effectiveLimit: 100 });
+      const notice = String(sc.notice);
+      expect(
+        notice.startsWith(
+          `Requested limit ${limit} exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages. Request page 2 with limit 100 for the next results. `,
+        ),
+      ).toBe(true);
+      expect(contentText(result)).toContain('**effectiveLimit:** 100');
+      expect(notice).toContain('LOC pages through only the first ~100,000');
+      expect(renderedContentText(result)).toContain(notice);
+    },
+  );
 
   it('rejects page=0 at schema level', () => {
     expect(() => locSearchNewspapers.input.parse({ query: 'test', page: 0 })).toThrow();

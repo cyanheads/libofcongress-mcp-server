@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { locGetItem } from '@/mcp-server/tools/definitions/libofcongress-get-item.tool.js';
 import { initLocApiService } from '@/services/loc-api/loc-api-service.js';
 import { htmlToText } from '@/services/loc-api/loc-text.js';
+import { volume } from '../fixtures/book-text.js';
 import {
   AUDIO_ITEM_2020729028,
   AUDIO_ITEM_2023622861,
@@ -670,6 +671,232 @@ describe('locGetItem', () => {
     });
   });
 
+  describe('book search (#82)', () => {
+    const item = { item: { title: 'Book' }, resources: [volume('book', 12)] };
+    const input = { item_id: '28029803' };
+    const passage = 'A Civil\nWAR `#` &amp; <x>\n```\ncivil war';
+    const pages = Object.fromEntries(
+      Array.from({ length: 12 }, (_, i) => [i + 1, { fulltext: i === 1 ? '' : passage }]),
+    );
+    it('does no extra work when match is omitted', async () => {
+      const spy = serveByHost({ 'www.loc.gov': item });
+      const result = await runToolContract(locGetItem, input);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(structured(result)).toMatchObject({ page_total: 12, title: 'Book' });
+      expect(structured(result)).not.toHaveProperty('notice');
+      expect(structured(result)).not.toHaveProperty('match_count');
+      expect(JSON.stringify(result)).not.toContain('.text.json');
+    });
+
+    it('searches all pages independently of the listed files and renders the passages literally', async () => {
+      serveByHost({ 'www.loc.gov': item, 'tile.loc.gov': pages });
+      const result = await runToolContract(locGetItem, {
+        ...input,
+        match: '"civil war" "Civil WAR"',
+        page_limit: 1,
+        page_offset: 1,
+        include_files: true,
+      });
+      const sc = structured(result);
+      expect(sc).toMatchObject({
+        match_count: 22,
+        match_page_total: 11,
+        next_match_offset: 10,
+        next_page_offset: 2,
+        pages: [{ page_url: 'https://www.loc.gov/resource/book/?sp=2', files: [] }],
+      });
+      expect(sc.text_matches).toHaveLength(10);
+      expect(sc.text_matches).toMatchObject(
+        [1, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((sequence) => ({
+          sequence,
+          page_url: `https://www.loc.gov/resource/book/?sp=${sequence}`,
+          match_count: 2,
+          passages: [passage],
+        })),
+      );
+      const text = renderedContentText(result);
+      expect(text.split(passage)).toHaveLength(11);
+      expect(text).toContain('22 occurrences on 11 pages');
+      expect(text).toContain('next_match_offset: 10');
+      expect(text).toContain('Sequence 11');
+      expect(text).toContain('https://www.loc.gov/resource/book/?sp=11');
+      expect(text).toContain('2 occurrences');
+      expect(JSON.stringify(result)).not.toContain('.text.json');
+    });
+
+    it.each([9, 10, 11, 12])('continues by matched page at offset %i', async (offset) => {
+      serveByHost({ 'www.loc.gov': item, 'tile.loc.gov': pages });
+      const result = await runToolContract(locGetItem, {
+        ...input,
+        match: 'war',
+        match_offset: offset,
+      });
+      const sc = structured(result);
+      expect(sc).toMatchObject({ match_count: 22, match_page_total: 11 });
+      expect(sc).not.toHaveProperty('next_match_offset');
+      if (offset < 11) {
+        expect(sc.text_matches).toMatchObject(
+          (offset === 9 ? [11, 12] : [12]).map((sequence) => ({ sequence })),
+        );
+        expect(sc).not.toHaveProperty('notice');
+      } else {
+        expect(sc.text_matches).toEqual([]);
+        expect(sc.notice).toContain('0 to 10');
+        expect(renderedContentText(result)).toContain(sc.notice);
+      }
+    });
+
+    it('distinguishes zero hits in scanned pages from unknown results elsewhere', async () => {
+      serveByHost({
+        'www.loc.gov': {
+          ...item,
+          resources: [...item.resources, { url: '/resource/rbaapc.04710/', files: [[]] }],
+        },
+        'tile.loc.gov': pages,
+      });
+      const result = await runToolContract(locGetItem, {
+        ...input,
+        match: 'absent',
+        match_offset: 7,
+        page_limit: 101,
+        page_offset: 13,
+      });
+      const sc = structured(result);
+      expect(sc).toMatchObject({
+        match_count: 0,
+        match_page_total: 0,
+        text_matches: [],
+        pages: [],
+      });
+      for (const word of ['page_offset', 'page_limit', 'rbaapc.04710', 'No matches', 'scanned'])
+        expect(sc.notice).toContain(word);
+      expect(renderedContentText(result)).toContain(sc.notice);
+    });
+
+    it('reports one occurrence and preserves the page listing beyond the match window', async () => {
+      serveByHost({
+        'www.loc.gov': { item: item.item, resources: [volume('one', 1)] },
+        'tile.loc.gov': { 1: { fulltext: 'War' } },
+      });
+      const result = await runToolContract(locGetItem, { ...input, match: 'war', page_offset: 2 });
+      expect(structured(result)).toMatchObject({
+        match_count: 1,
+        match_page_total: 1,
+        pages: [],
+        text_matches: [{ sequence: 1, match_count: 1 }],
+      });
+      expect(renderedContentText(result)).toContain('1 occurrence on 1 page');
+      expect(renderedContentText(result)).not.toContain('1 occurrences');
+    });
+    it('discloses passage cuts and keeps every occurrence in the count', async () => {
+      serveByHost({
+        'www.loc.gov': { item: item.item, resources: [volume('one', 1)] },
+        'tile.loc.gov': { 1: { fulltext: `war${' '.repeat(1300)}`.repeat(11) } },
+      });
+      const result = await runToolContract(locGetItem, { ...input, match: 'war' });
+      const sc = structured(result);
+      expect(sc).toMatchObject({
+        match_count: 11,
+        text_matches: [
+          {
+            sequence: 1,
+            page_url: 'https://www.loc.gov/resource/one/',
+            match_count: 11,
+            passages: Array.from({ length: 10 }, () => expect.any(String)),
+          },
+        ],
+      });
+      expect(sc.notice).toContain('10 passages');
+      expect(renderedContentText(result)).toContain(sc.notice);
+    });
+
+    it.each([
+      { resources: [] },
+      { resources: [{ audio: 'recording', files: [[]] }] },
+      { resources: [volume('empty', 0)] },
+    ])('omits unknown totals when there are no addressable pages', async ({ resources }) => {
+      const spy = serveByHost({ 'www.loc.gov': { item: item.item, resources } });
+      const result = await runToolContract(locGetItem, { ...input, match: 'war' });
+      expect(spy).toHaveBeenCalledTimes(1);
+      const sc = structured(result);
+      expect(sc.notice).toContain('no addressable pages');
+      expect(renderedContentText(result)).toContain(sc.notice);
+      for (const field of ['match_count', 'match_page_total', 'text_matches', 'next_match_offset'])
+        expect(sc).not.toHaveProperty(field);
+    });
+    it('ignores blank match and offset alone', async () => {
+      const spy = serveByHost({ 'www.loc.gov': item });
+      for (const match of ['   ', undefined]) {
+        const result = await runToolContract(locGetItem, { ...input, match, match_offset: 12 });
+        expect(structured(result)).toMatchObject({ page_total: 12 });
+        expect(structured(result)).not.toHaveProperty('notice');
+      }
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    it('names unavailable, missing, sparse and unmappable volumes separately', async () => {
+      const resources = [
+        volume('pdf', 1),
+        volume('sparse', 4),
+        volume('failed', 2),
+        { url: '/resource/missing/', files: [[]] },
+        volume('last', 1),
+      ];
+      const spy = vi.fn(async (url: string) => {
+        if (url.includes('www.loc.gov')) return Response.json({ item: item.item, resources });
+        if (url.includes('failed')) return new Response(null, { status: 403 });
+        if (url.includes('pdf'))
+          return Response.json({ 1: { fulltext: 'war' }, 2: { fulltext: 'war' } });
+        if (url.includes('sparse'))
+          return Response.json({ 4: { fulltext: 'WAR' }, 2: { fulltext: '' } });
+        return Response.json({ 1: { fulltext: 'War' } });
+      });
+      vi.stubGlobal('fetch', spy);
+      const result = await runToolContract(locGetItem, { ...input, match: 'war', page_limit: 1 });
+      const sc = structured(result);
+      expect(sc).toMatchObject({
+        match_count: 2,
+        match_page_total: 2,
+        text_matches: [
+          { page_url: 'https://www.loc.gov/resource/sparse/?sp=4', sequence: 4 },
+          { page_url: 'https://www.loc.gov/resource/last/', sequence: 1 },
+        ],
+      });
+      for (const word of [
+        'pdf',
+        'cannot map',
+        'sparse',
+        '2 of 4',
+        'failed',
+        'retry',
+        'missing',
+        'scanned',
+      ])
+        expect(sc.notice).toContain(word);
+      expect(renderedContentText(result)).toContain(sc.notice);
+      expect(JSON.stringify(result)).not.toContain('.text.json');
+    });
+
+    it('keeps an unavailable count distinct from zero on both surfaces', async () => {
+      serveByHost({ 'www.loc.gov': item, 'tile.loc.gov': { 1: { fulltext: 0 } } });
+      const result = await runToolContract(locGetItem, { ...input, match: 'war' });
+      const sc = structured(result);
+      expect(sc).toMatchObject({ page_total: 12, title: 'Book' });
+      for (const field of ['match_count', 'match_page_total', 'text_matches', 'next_match_offset'])
+        expect(sc).not.toHaveProperty(field);
+      expect(sc.notice).toContain('book');
+      expect(renderedContentText(result)).toContain(sc.notice);
+      expect(contentText(result)).not.toContain('0 occurrences');
+    });
+
+    it.each([{ match: 'x'.repeat(201) }, { match_offset: -1 }, { match_offset: 1.5 }])(
+      'rejects invalid match options %o',
+      (opts) => {
+        expect(locGetItem.input.safeParse({ ...input, ...opts }).success).toBe(false);
+      },
+    );
+  });
+
   describe('page window (#63)', () => {
     const serveItem = (body: unknown) => {
       const spy = vi.fn(async (url: string | URL | Request) => {
@@ -734,22 +961,25 @@ describe('locGetItem', () => {
       expect(text).not.toContain('popularhistoryof00chen_0013');
     });
 
-    it('serves a page_limit past 100 as 100 pages and discloses it on both surfaces', async () => {
-      serveItem(BOOK_ITEM_02007458);
+    it.each([300, 5000])(
+      'serves page_limit %i as 100 pages and discloses it on both surfaces',
+      async (page_limit) => {
+        serveItem(BOOK_ITEM_02007458);
 
-      const result = await runToolContract(locGetItem, { item_id: '02007458', page_limit: 300 });
+        const result = await runToolContract(locGetItem, { item_id: '02007458', page_limit });
 
-      const sc = structured(result);
-      expect(sc.pages).toHaveLength(100);
-      expect(sc).toMatchObject({ effectivePageLimit: 100, next_page_offset: 100 });
-      const notice =
-        'Requested page_limit 300 exceeds the per-call cap of 100; this response lists up to 100 pages. Request page_offset 100 for the next pages.';
-      expect(sc.notice).toBe(notice);
-      expect(contentText(result)).toContain(notice);
-    });
+        const sc = structured(result);
+        expect(sc.pages).toHaveLength(100);
+        expect(sc).toMatchObject({ effectivePageLimit: 100, next_page_offset: 100 });
+        const notice = `Requested page_limit ${page_limit} exceeds the per-call cap of 100; this response lists up to 100 pages. Request page_offset 100 for the next pages.`;
+        expect(sc.notice).toBe(notice);
+        expect(contentText(result)).toContain(notice);
+        expect(contentText(result)).toContain('**effectivePageLimit:** 100');
+      },
+    );
 
-    it('rejects a page_limit above 1000 and a negative page_offset at the schema', () => {
-      expect(() => locGetItem.input.parse({ item_id: '1', page_limit: 1001 })).toThrow();
+    it('accepts large page limits and rejects zero limits and negative offsets', () => {
+      expect(locGetItem.input.parse({ item_id: '1', page_limit: 1001 }).page_limit).toBe(1001);
       expect(() => locGetItem.input.parse({ item_id: '1', page_limit: 0 })).toThrow();
       expect(() => locGetItem.input.parse({ item_id: '1', page_offset: -1 })).toThrow();
     });

@@ -379,6 +379,64 @@ describe('upstream_unavailable — the upstream cannot be reached or answers wit
     vi.restoreAllMocks();
   });
 
+  it('honors a challenge on the first item 503 without rechecking', async () => {
+    fetchSpy.mockResolvedValue(
+      new Response('', { status: 503, headers: { 'cf-mitigated': 'challenge' } }),
+    );
+    const error = wireError(await runToolContract(locGetItem, { item_id: '2009632251' }));
+    expect(error.data).toMatchObject({
+      reason: 'upstream_unavailable',
+      retryAfter: 60,
+      recovery: { hint: 'Wait 60 seconds, then retry.' },
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  const itemHint =
+    'LOC can return 503 for a missing item or during an outage. Check the ID with libofcongress_search_items. If it is correct, retry in a few minutes.';
+  const unavailable = () => new Response('Service Unavailable', { status: 503 });
+
+  it('reports item_not_found on both surfaces after an item 503 then 404', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(unavailable())
+      .mockResolvedValueOnce(new Response('', { status: 404 }));
+    const result = await runToolContract(locGetItem, { item_id: 'zzzz-not-an-item' });
+    expect(wireError(result)).toMatchObject({
+      code: JsonRpcErrorCode.NotFound,
+      data: { reason: 'item_not_found', itemId: 'zzzz-not-an-item' },
+    });
+    expect(contentText(result)).toContain('reason item_not_found');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns the item on both surfaces after an item 503 then 200', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(unavailable())
+      .mockResolvedValueOnce(Response.json({ item: { title: 'Test Photo' } }));
+    const result = await runToolContract(locGetItem, { item_id: '2009632251' });
+    expect(structured(result)).toMatchObject({ title: 'Test Photo' });
+    expect(contentText(result)).toContain('Test Photo');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('honors a challenge on the recheck and pauses new arrivals', async () => {
+    fetchSpy
+      .mockResolvedValueOnce(unavailable())
+      .mockResolvedValueOnce(
+        new Response('', { status: 503, headers: { 'cf-mitigated': 'challenge' } }),
+      );
+    for (const item_id of ['2009632251', '2026160061']) {
+      const result = await runToolContract(locGetItem, { item_id });
+      expect(wireError(result).data).toMatchObject({
+        reason: 'upstream_unavailable',
+        retryAfter: 60,
+        recovery: { hint: 'Wait 60 seconds, then retry.' },
+      });
+      expect(contentText(result)).toContain('Recovery: Wait 60 seconds, then retry.');
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
   const definitions = [
     ...wwwTools,
     { definition: locSearchSubjects, input: { query: 'influenza' } },
@@ -398,7 +456,8 @@ describe('upstream_unavailable — the upstream cannot be reached or answers wit
       expect(call.done).toBe(true);
       const result = call.value!;
       const error = wireError(result);
-      const hint = contractRecovery(definition, 'upstream_unavailable');
+      const item503 = definition === locGetItem && outage.name === 'a 503';
+      const hint = item503 ? itemHint : contractRecovery(definition, 'upstream_unavailable');
       expect(error).toMatchObject({
         code: JsonRpcErrorCode.ServiceUnavailable,
         data: { reason: 'upstream_unavailable', recovery: { hint } },
@@ -408,12 +467,12 @@ describe('upstream_unavailable — the upstream cannot be reached or answers wit
       expect(text).toContain(`Recovery: ${hint}`);
       expect(text).toContain('reason upstream_unavailable');
       expect(`${text} ${JSON.stringify(error)}`).not.toMatch(TRANSPORT_LEAK);
-      expect(fetchSpy).toHaveBeenCalledTimes(outage.sends);
+      expect(fetchSpy).toHaveBeenCalledTimes(item503 ? 2 : outage.sends);
     },
   );
 
   it.each(outages)(
-    'the item resource reports $name as upstream_unavailable with the contract recovery',
+    'the item resource reports $name as upstream_unavailable with the specific recovery',
     async (outage) => {
       fetchSpy.mockImplementation(outage.respond);
 
@@ -425,11 +484,16 @@ describe('upstream_unavailable — the upstream cannot be reached or answers wit
         code: JsonRpcErrorCode.ServiceUnavailable,
         data: {
           reason: 'upstream_unavailable',
-          recovery: { hint: contractRecovery(locItemResource, 'upstream_unavailable') },
+          recovery: {
+            hint:
+              outage.name === 'a 503'
+                ? itemHint
+                : contractRecovery(locItemResource, 'upstream_unavailable'),
+          },
         },
       });
       expect(JSON.stringify(call.value)).not.toMatch(TRANSPORT_LEAK);
-      expect(fetchSpy).toHaveBeenCalledTimes(outage.sends);
+      expect(fetchSpy).toHaveBeenCalledTimes(outage.name === 'a 503' ? 2 : outage.sends);
     },
   );
 

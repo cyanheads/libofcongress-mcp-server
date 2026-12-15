@@ -713,10 +713,10 @@ describe('locSearchItems', () => {
     expect(() => locSearchItems.input.parse({ query: 'test', limit: 0 })).toThrow();
   });
 
-  it('accepts limit up to 1000 and rejects limit=1001 at schema level (hard ceiling)', () => {
+  it('accepts limits above the per-call cap', () => {
     expect(locSearchItems.input.parse({ query: 'test', limit: 101 }).limit).toBe(101);
     expect(locSearchItems.input.parse({ query: 'test', limit: 1000 }).limit).toBe(1000);
-    expect(() => locSearchItems.input.parse({ query: 'test', limit: 1001 })).toThrow();
+    expect(locSearchItems.input.parse({ query: 'test', limit: 1001 }).limit).toBe(1001);
   });
 
   describe('limit above the per-call cap of 100', () => {
@@ -731,27 +731,31 @@ describe('locSearchItems', () => {
         pagination,
       });
 
-    it('sends c=100 and discloses the clamp with effectiveLimit and the notice on both surfaces', async () => {
-      const fetchSpy = mockFetch(fullPage({ of: 5000, perpage: 100 }));
-      vi.stubGlobal('fetch', fetchSpy);
+    it.each([500, 5000])(
+      'sends c=100 for limit %i and discloses the clamp on both surfaces',
+      async (limit) => {
+        const fetchSpy = mockFetch(fullPage({ of: 5000, perpage: 100 }));
+        vi.stubGlobal('fetch', fetchSpy);
 
-      const result = await runToolContract(locSearchItems, {
-        query: 'civil war',
-        limit: 500,
-        page: 2,
-      });
+        const result = await runToolContract(locSearchItems, {
+          query: 'civil war',
+          limit,
+          page: 2,
+        });
 
-      const calledUrl = new URL(fetchSpy.mock.calls[0]![0] as string);
-      expect(calledUrl.searchParams.get('c')).toBe('100');
-      expect(calledUrl.searchParams.get('sp')).toBe('2');
-      const sc = structured(result);
-      expect(sc).toMatchObject({ page: 2, pages: 50, has_next: true, effectiveLimit: 100 });
-      expect(sc.items).toHaveLength(100);
-      expect(sc.notice).toBe(
-        'Requested limit 500 exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages. Request page 3 with limit 100 for the next results.',
-      );
-      expect(contentText(result)).toContain(String(sc.notice));
-    });
+        const calledUrl = new URL(fetchSpy.mock.calls[0]![0] as string);
+        expect(calledUrl.searchParams.get('c')).toBe('100');
+        expect(calledUrl.searchParams.get('sp')).toBe('2');
+        const sc = structured(result);
+        expect(sc).toMatchObject({ page: 2, pages: 50, has_next: true, effectiveLimit: 100 });
+        expect(sc.items).toHaveLength(100);
+        expect(sc.notice).toBe(
+          `Requested limit ${limit} exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages. Request page 3 with limit 100 for the next results.`,
+        );
+        expect(contentText(result)).toContain(String(sc.notice));
+        expect(contentText(result)).toContain('**effectiveLimit:** 100');
+      },
+    );
 
     it('leaves a limit at the cap unchanged — no effectiveLimit, no notice', async () => {
       const fetchSpy = mockFetch(fullPage({ of: 5000, perpage: 100 }));

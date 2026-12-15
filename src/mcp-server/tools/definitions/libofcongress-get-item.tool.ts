@@ -6,7 +6,8 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { noticeWriter, renderNotice } from '@/mcp-server/tools/notices.js';
-import { inlineText, lineText } from '@/mcp-server/tools/render-text.js';
+import { fencedText, inlineText, lineText } from '@/mcp-server/tools/render-text.js';
+import { MATCH_PAGE_LIMIT } from '@/services/loc-api/item-text-match.js';
 import {
   getLocApiService,
   ITEM_PAGE_LIMIT_DEFAULT,
@@ -17,14 +18,30 @@ import { normalizeItemId } from '@/services/loc-api/loc-urls.js';
 export const locGetItem = tool('libofcongress_get_item', {
   title: 'Get LOC Item',
   description:
-    "Retrieve the full metadata record for a specific LOC digital item. Returns the imprint (place, publisher, and date of publication), contributors as cataloged and the contributor terms the search contributor filter accepts, LCSH subject headings and the subject terms the search subject filter accepts, summary, languages, locations, rights information, physical description, call number, original and online formats, access restrictions, former catalog IDs, notes, and related items, plus the item's digital resources (each with its page count, representative image, PDF, audio or video file, and download restriction; a recording, tape side, or film reel LOC sends with only its media file has no url and no pages) and a window of its pages. Each page has a page_url and has_text; pass a page_url with has_text true to libofcongress_get_newspaper_page to read that page's text (newspaper, book, and manuscript pages alike). A resource with has_transcription true holds one transcription of its whole document: pass any of its page_urls, even with has_text false, to read it. A long item lists 50 pages per call: continue with page_offset set to next_page_offset. Set include_files for each listed page's downloadable files (TIFF, JP2, JPEG sizes, text). Use after libofcongress_search_items on a result whose is_item is true. Pass the result id — a simple ID, an LCCN, or a slash-separated newspaper path — or a loc.gov item link (`https://www.loc.gov/item/<id>/`) or LCCN permalink (`https://lccn.loc.gov/<lccn>`), which is read as its id. Non-item results (is_item: false) — collections, exhibits, guides, newspaper pages, catalog.loc.gov records, hdl.loc.gov finding aids — have no item record and cannot be retrieved here.",
+    "Retrieve the full metadata record for a specific LOC digital item. Returns the imprint (place, publisher, and date of publication), contributors as cataloged and the contributor terms the search contributor filter accepts, LCSH subject headings and the subject terms the search subject filter accepts, summary, languages, locations, rights information, physical description, call number, original and online formats, access restrictions, former catalog IDs, notes, and related items, plus the item's digital resources (each with its page count, representative image, PDF, audio or video file, and download restriction; a recording, tape side, or film reel LOC sends with only its media file has no url and no pages) and a window of its pages. Use match to search all volumes with page-indexed OCR, independently of the page window. Check notice for gaps in coverage. Each page has a page_url and has_text; pass a page_url with has_text true to libofcongress_get_newspaper_page to read that page's text (newspaper, book, and manuscript pages alike). A resource with has_transcription true holds one transcription of its whole document: pass any of its page_urls, even with has_text false, to read it. A long item lists 50 pages per call: continue with page_offset set to next_page_offset. Set include_files for each listed page's downloadable files (TIFF, JP2, JPEG sizes, text). Use after libofcongress_search_items on a result whose is_item is true. Pass the result id — a simple ID, an LCCN, or a slash-separated newspaper path — or a loc.gov item link (`https://www.loc.gov/item/<id>/`) or LCCN permalink (`https://lccn.loc.gov/<lccn>`), which is read as its id. Non-item results (is_item: false) — collections, exhibits, guides, newspaper pages, catalog.loc.gov records, hdl.loc.gov finding aids — have no item record and cannot be retrieved here.",
   annotations: { readOnlyHint: true, openWorldHint: true },
+  inputAliases: { id: 'item_id' },
   input: z.object({
     item_id: z
       .string()
       .min(1)
       .describe(
         'LOC item id from a libofcongress_search_items result\'s "id" field (where is_item is true): a simple ID ("2009632251", "2005691065") or a slash-separated path for newspaper issues ("sn95047246/1935-09-05/ed-1"). A loc.gov item link is also read as its id: "https://www.loc.gov/item/2009632251/", http or without "www.", or "item/2009632251"; so is an LCCN permalink, as its normalized LCCN: "https://lccn.loc.gov/2005567251", http or without a scheme; "lccn.loc.gov/2005-568294" reads as 2005568294. Any other URL, such as a /resource/ page URL, is rejected.',
+      ),
+    match: z
+      .string()
+      .max(200)
+      .optional()
+      .describe(
+        'Search every resource with page-indexed text, usually a digitized book. Enter case-insensitive literal words or double-quoted phrases, e.g. "civil war" gettysburg. Any term matches. Whitespace and line breaks count as one space. OCR can differ from individual page text. Blank is ignored.',
+      ),
+    match_offset: z
+      .number()
+      .int()
+      .min(0)
+      .default(0)
+      .describe(
+        'Zero-based offset among matching pages. Pass next_match_offset with the same match to continue. Defaults to 0. Ignored without match.',
       ),
     page_offset: z
       .number()
@@ -38,10 +55,9 @@ export const locGetItem = tool('libofcongress_get_item', {
       .number()
       .int()
       .min(1)
-      .max(1000)
       .default(ITEM_PAGE_LIMIT_DEFAULT)
       .describe(
-        `Pages to list. Default ${ITEM_PAGE_LIMIT_DEFAULT}. A response lists at most ${ITEM_PAGE_LIMIT_MAX} pages: a larger page_limit (up to 1000) is served as ${ITEM_PAGE_LIMIT_MAX}.`,
+        `Pages to list. Default ${ITEM_PAGE_LIMIT_DEFAULT}. Larger requests return at most ${ITEM_PAGE_LIMIT_MAX} pages per call.`,
       ),
     include_files: z
       .boolean()
@@ -205,6 +221,41 @@ export const locGetItem = tool('libofcongress_get_item', {
       .describe(
         'page_offset for the next window of pages. Absent when this window reaches the last page.',
       ),
+    match_count: z
+      .number()
+      .optional()
+      .describe(
+        'Occurrences on all scanned pages, including those beyond this window. Absent when no pages were searched.',
+      ),
+    match_page_total: z
+      .number()
+      .optional()
+      .describe('Matching pages among scanned pages. Absent when no pages were searched.'),
+    text_matches: z
+      .array(
+        z
+          .object({
+            page_url: z.string().describe('LOC page URL, as in pages.'),
+            sequence: z.number().describe('One-based page sequence within this resource.'),
+            match_count: z
+              .number()
+              .describe('Occurrences on this page, including any outside the returned passages.'),
+            passages: z
+              .array(z.string())
+              .describe(
+                'Up to 10 passages in page order with about 300 characters on either side. Overlapping windows merge up to 1,200 characters. Rarer terms take priority when space runs out.',
+              ),
+          })
+          .describe('One matching page.'),
+      )
+      .optional()
+      .describe(
+        `Up to ${MATCH_PAGE_LIMIT} matching pages in resource and sequence order, independent of page_offset and page_limit. Empty for no matches or a past-end match_offset. Absent when no pages were searched.`,
+      ),
+    next_match_offset: z
+      .number()
+      .optional()
+      .describe('Pass as match_offset to continue when more matching pages follow.'),
     related_items: z
       .array(z.string())
       .describe(
@@ -227,7 +278,7 @@ export const locGetItem = tool('libofcongress_get_item', {
       .string()
       .optional()
       .describe(
-        'Set when page_offset is past the last page, or when page_limit was capped. Absent otherwise.',
+        'Explains a capped page_limit, an offset past the end, missing search coverage, no matches or omitted passages.',
       ),
   },
 
@@ -301,6 +352,7 @@ export const locGetItem = tool('libofcongress_get_item', {
         pageOffset: input.page_offset,
         pageLimit,
         includeFiles: input.include_files,
+        ...(input.match && { match: input.match, matchOffset: input.match_offset }),
       });
     } catch (err) {
       if (err instanceof McpError && err.code === JsonRpcErrorCode.NotFound) {
@@ -342,7 +394,9 @@ export const locGetItem = tool('libofcongress_get_item', {
             : 'It has no pages to list.'),
       );
     }
-    return result;
+    const { matchNotices, ...record } = result;
+    if (matchNotices) addNotice(matchNotices.join(' '));
+    return record;
   },
 
   format: (result) => {
@@ -416,6 +470,21 @@ export const locGetItem = tool('libofcongress_get_item', {
       }
     } else {
       lines.push(`**Pages:** none listed of ${result.page_total}`);
+    }
+    if (result.text_matches) {
+      const next =
+        result.next_match_offset === undefined
+          ? ''
+          : ` — next_match_offset: ${result.next_match_offset}`;
+      lines.push(
+        `**Text matches:** ${result.match_count} occurrence${result.match_count === 1 ? '' : 's'} on ${result.match_page_total} page${result.match_page_total === 1 ? '' : 's'}${next}`,
+      );
+      for (const page of result.text_matches) {
+        lines.push(
+          `**Sequence ${page.sequence}** — ${page.page_url} — ${page.match_count} occurrence${page.match_count === 1 ? '' : 's'}`,
+        );
+        for (const passage of page.passages) lines.push(fencedText(passage));
+      }
     }
     // A related record can be known by title alone, so the list is catalog text.
     if (result.related_items.length > 0) {

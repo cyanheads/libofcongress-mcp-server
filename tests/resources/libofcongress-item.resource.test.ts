@@ -12,6 +12,7 @@ import { locItemResource } from '@/mcp-server/resources/definitions/libofcongres
 import { locGetItem } from '@/mcp-server/tools/definitions/libofcongress-get-item.tool.js';
 import { initLocApiService } from '@/services/loc-api/loc-api-service.js';
 import type { LocItemDetail } from '@/services/loc-api/types.js';
+import { volume } from '../fixtures/book-text.js';
 import {
   AUDIO_ITEM_LOMAXBIB000571,
   BOOK_ITEM_00003348,
@@ -137,6 +138,19 @@ describe('locItemResource', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('keeps the text index private and makes no secondary request for a book', async () => {
+    const spy = serveByHost({
+      'www.loc.gov': { item: { title: 'Book' }, resources: [volume('book', 1)] },
+    });
+    const record = await readItemResourceRecord('libofcongress://item/28029803');
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(record.resources).toEqual([
+      { url: 'https://www.loc.gov/resource/book/', page_count: 1 },
+    ]);
+    expect(record).not.toHaveProperty('text_matches');
+    expect(JSON.stringify(record)).not.toContain('.text.json');
   });
 
   it('returns full item metadata for a valid item_id', async () => {

@@ -14,6 +14,7 @@ export const locBrowseCollections = tool('libofcongress_browse_collections', {
   description:
     'List and browse Library of Congress curated digital collections. Returns collection names, descriptions, item counts, slugs, and URLs. Optionally filter by keyword. Collections are curated subsets of the digital holdings with specific focuses (e.g., "Civil War Glass Negatives", "Baseball Cards", "WPA Posters"). Pass a returned slug to libofcongress_search_items.collection_slug to search within it; use query "*" to browse matching records, optionally with format, date and sort filters. Use the returned URL to navigate directly to a collection on loc.gov.',
   annotations: { readOnlyHint: true, openWorldHint: true },
+  inputAliases: { q: 'query', keyword: 'query', keywords: 'query' },
   input: z.object({
     query: z
       .string()
@@ -25,10 +26,9 @@ export const locBrowseCollections = tool('libofcongress_browse_collections', {
       .number()
       .int()
       .min(1)
-      .max(1000)
       .default(25)
       .describe(
-        'Maximum number of collections to return. Default 25. A page holds at most 100 collections: a larger limit (up to 1000) is served as a 100-collection page, and page then counts 100-collection pages.',
+        `Collections per page. Default 25. Larger requests use at most ${LOC_MAX_PAGE_SIZE} collections per page. Page numbers follow the served page size.`,
       ),
     page: z
       .number()

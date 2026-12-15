@@ -420,33 +420,37 @@ describe('locBrowseCollections', () => {
     expect(() => locBrowseCollections.input.parse({ limit: 0 })).toThrow();
   });
 
-  it('accepts limit up to 1000 and rejects limit=1001 at schema level (hard ceiling)', () => {
+  it('accepts limits above the per-call cap', () => {
     expect(locBrowseCollections.input.parse({ limit: 1000 }).limit).toBe(1000);
-    expect(() => locBrowseCollections.input.parse({ limit: 1001 })).toThrow();
+    expect(locBrowseCollections.input.parse({ limit: 1001 }).limit).toBe(1001);
   });
 
-  it('serves a limit above 100 as a 100-collection page, with effectiveLimit and the clamp notice on both surfaces', async () => {
-    const fetchSpy = mockFetch(
-      makeCollectionsResponse({ pagination: { of: 583, total: 6, perpage: 100 } }),
-    );
-    vi.stubGlobal('fetch', fetchSpy);
+  it.each([600, 5000])(
+    'serves limit %i as a 100-collection page and discloses the clamp on both surfaces',
+    async (limit) => {
+      const fetchSpy = mockFetch(
+        makeCollectionsResponse({ pagination: { of: 583, total: 6, perpage: 100 } }),
+      );
+      vi.stubGlobal('fetch', fetchSpy);
 
-    const result = await runToolContract(locBrowseCollections, { limit: 600 });
+      const result = await runToolContract(locBrowseCollections, { limit });
 
-    expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('100');
-    const sc = structured(result);
-    expect(sc).toMatchObject({
-      total: 583,
-      page: 1,
-      pages: 6,
-      has_next: true,
-      effectiveLimit: 100,
-    });
-    expect(sc.notice).toBe(
-      'Requested limit 600 exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages. Request page 2 with limit 100 for the next results.',
-    );
-    expect(contentText(result)).toContain(String(sc.notice));
-  });
+      expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('100');
+      const sc = structured(result);
+      expect(sc).toMatchObject({
+        total: 583,
+        page: 1,
+        pages: 6,
+        has_next: true,
+        effectiveLimit: 100,
+      });
+      expect(sc.notice).toBe(
+        `Requested limit ${limit} exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages. Request page 2 with limit 100 for the next results.`,
+      );
+      expect(contentText(result)).toContain(String(sc.notice));
+      expect(contentText(result)).toContain('**effectiveLimit:** 100');
+    },
+  );
 
   it('combines the clamp notice with the out-of-range notice', async () => {
     vi.stubGlobal('fetch', mockFetch(JSON.stringify({ exception: 'not found' }), 404));

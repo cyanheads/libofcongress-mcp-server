@@ -540,10 +540,10 @@ describe('locSearchSubjects', () => {
     expect(() => locSearchSubjects.input.parse({ query: 'test', limit: 0 })).toThrow();
   });
 
-  it('accepts limit up to 1000 and rejects limit=1001 at schema level (hard ceiling)', () => {
+  it('accepts limits above the per-call cap', () => {
     expect(locSearchSubjects.input.parse({ query: 'test', limit: 51 }).limit).toBe(51);
     expect(locSearchSubjects.input.parse({ query: 'test', limit: 1000 }).limit).toBe(1000);
-    expect(() => locSearchSubjects.input.parse({ query: 'test', limit: 1001 })).toThrow();
+    expect(locSearchSubjects.input.parse({ query: 'test', limit: 1001 }).limit).toBe(1001);
   });
 
   describe('limit above the per-call cap of 250', () => {
@@ -576,25 +576,30 @@ describe('locSearchSubjects', () => {
       expect(sc).not.toHaveProperty('notice');
     });
 
-    it('combines the clamp notice with the truncation notice, which no longer offers a larger limit', async () => {
-      answer(page(250, 1341));
+    it.each([500, 5000])(
+      'combines the clamp and continuation notices for limit %i',
+      async (limit) => {
+        answer(page(250, 1341));
 
-      const result = await runToolContract(locSearchSubjects, { query: 'music', limit: 500 });
+        const result = await runToolContract(locSearchSubjects, { query: 'music', limit });
+        expect(sentCount()).toBe('250');
 
-      const sc = structured(result);
-      expect(sc).toMatchObject({
-        truncated: true,
-        shown: 250,
-        cap: 250,
-        effectiveLimit: 250,
-        next_offset: 250,
-      });
-      const notice = String(sc.notice);
-      expect(notice).toBe(
-        `${CLAMP_NOTICE(500)} Showing 250 of 1341 matching headings at offset 0. Request offset 250 with limit 250 to continue.`,
-      );
-      expect(contentText(result)).toContain(notice);
-    });
+        const sc = structured(result);
+        expect(sc).toMatchObject({
+          truncated: true,
+          shown: 250,
+          cap: 250,
+          effectiveLimit: 250,
+          next_offset: 250,
+        });
+        const notice = String(sc.notice);
+        expect(notice).toBe(
+          `${CLAMP_NOTICE(limit)} Showing 250 of 1341 matching headings at offset 0. Request offset 250 with limit 250 to continue.`,
+        );
+        expect(contentText(result)).toContain(notice);
+        expect(contentText(result)).toContain('**effectiveLimit:** 250');
+      },
+    );
 
     it('combines the clamp notice with the empty-result notice', async () => {
       answer(page(0, 0), page(0, 0, 'left-anchored'));
@@ -608,7 +613,7 @@ describe('locSearchSubjects', () => {
     });
   });
 
-  it('passes limit=50 (max boundary) without throwing', () => {
+  it('passes limit=50 without throwing', () => {
     expect(() => locSearchSubjects.input.parse({ query: 'test', limit: 50 })).not.toThrow();
   });
 

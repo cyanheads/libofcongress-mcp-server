@@ -17,6 +17,7 @@ import {
   LocApiService,
 } from '@/services/loc-api/loc-api-service.js';
 import type { LocPagination } from '@/services/loc-api/types.js';
+import { volume } from '../fixtures/book-text.js';
 import { LOC_CHALLENGE_BODY } from '../fixtures/loc-challenge.js';
 import {
   AUDIO_ITEM_2020729028,
@@ -2177,7 +2178,20 @@ describe('LocApiService.getItem', () => {
     expect((err as Error).message).not.toContain('www.loc.gov');
   });
 
-  it('throws ServiceUnavailable carrying upstream_unavailable on a 5xx, sent once', async () => {
+  it.each([500, 502, 504])('sends an item request once on HTTP %i', async (status) => {
+    const fetchSpy = mockFetch('Service Unavailable', status);
+    vi.stubGlobal('fetch', fetchSpy);
+    await expect(
+      getLocApiService().getItem('2009632251', createMockContext()),
+    ).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      message: `LOC API returned HTTP ${status}`,
+      data: { status, reason: 'upstream_unavailable' },
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops after two plain item 503s without inferring that the item is missing', async () => {
     const fetchSpy = mockFetch('Service Unavailable', 503);
     vi.stubGlobal('fetch', fetchSpy);
     const err = await getLocApiService()
@@ -2188,7 +2202,8 @@ describe('LocApiService.getItem', () => {
       message: 'LOC API returned HTTP 503',
       data: { status: 503, reason: 'upstream_unavailable' },
     });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls[1]?.[0]).toBe(fetchSpy.mock.calls[0]?.[0]);
   });
 
   it('keeps a 414 an upstream_unavailable failure: only a search reads it as an over-long query', async () => {
@@ -2231,6 +2246,174 @@ describe('LocApiService.getItem page window (#63)', () => {
     pageOffset,
     pageLimit,
     includeFiles,
+  });
+
+  describe('book search (#82)', () => {
+    const resource = volume('test', 2);
+    const options = { ...window(0, 1), match: 'war', matchOffset: 0 };
+    const item = { item: { title: 'Test' }, resources: [resource] };
+    const read = (signal?: AbortSignal) =>
+      getLocApiService().getItem('test', createMockContext(signal ? { signal } : {}), options);
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+    it.each([
+      undefined,
+      null,
+      {},
+      'http://tile.loc.gov/b.json',
+      'https://tile.loc.gov.example/b.json',
+      'https://user:pass@tile.loc.gov/a.json',
+      'https://tile.loc.gov:999/a.json',
+      'https://tile.loc.gov/a.xml',
+      'bad',
+    ])('does not fetch %j', async (fulltext_derivative) => {
+      serve({ ...item, resources: [{ ...resource, fulltext_derivative }] });
+      const result = await read();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(result).not.toHaveProperty('match_count');
+      expect(result.matchNotices?.join(' ')).toContain('/resource/test/');
+    });
+    it.each([
+      ['missing text', { 1: { fulltext: 'war' }, 2: {} }],
+      ['null text', { 1: { fulltext: null } }],
+      ['leading zero', { '01': { fulltext: 'war' } }],
+      ['negative', { '-1': { fulltext: 'war' } }],
+      ['fraction', { '1.5': { fulltext: 'war' } }],
+      ['zero', { 0: { fulltext: 'war' } }],
+      ['PDF page', { 1: { fulltext: 'war' }, 3: { fulltext: 'war' } }],
+      ['array', [{ fulltext: 'war' }]],
+      ['empty', {}],
+      ['null', null],
+      ['nonobject', 'war'],
+    ])('rejects the whole index for %s', async (_, body) => {
+      fetchSpy
+        .mockResolvedValueOnce(Response.json(item))
+        .mockResolvedValueOnce(Response.json(body));
+      const result = await read();
+      expect(result).toMatchObject({ title: 'Test', page_total: 2, next_page_offset: 1 });
+      expect(result).not.toHaveProperty('match_count');
+      expect(result.matchNotices?.join(' ')).toContain('cannot map');
+    });
+    it.each([302, 403, 404, 429, 503, 200])(
+      'treats %i HTML as unavailable and never follows redirects',
+      async (status) => {
+        fetchSpy
+          .mockResolvedValueOnce(Response.json(item))
+          .mockResolvedValueOnce(new Response('<html>unavailable</html>', { status }));
+        const result = await read();
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(fetchSpy.mock.calls[1]?.[1]?.redirect).toBe('error');
+        expect(result).not.toHaveProperty('match_count');
+        expect(result.matchNotices?.join(' ')).toContain('retry');
+        expect(result.pages).toEqual([
+          { page_url: 'https://www.loc.gov/resource/test/?sp=1', has_text: true },
+        ]);
+      },
+    );
+    it('keeps blank text as an observed zero and permits protocol-relative tiles', async () => {
+      fetchSpy
+        .mockResolvedValueOnce(
+          Response.json({
+            ...item,
+            resources: [
+              { ...resource, fulltext_derivative: resource.fulltext_derivative.slice(6) },
+            ],
+          }),
+        )
+        .mockResolvedValueOnce(Response.json({ 1: { fulltext: '' }, 2: { fulltext: ' ' } }));
+      expect(await read()).toMatchObject({ match_count: 0, match_page_total: 0, text_matches: [] });
+      expect(fetchSpy.mock.calls[1]?.[0]).toBe(resource.fulltext_derivative);
+    });
+    it('uses the remaining budget after the item request and keeps completed volumes when another stalls', async () => {
+      vi.useFakeTimers();
+      const resources = [volume('stalled', 1), volume('complete', 1)];
+      fetchSpy
+        .mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 45_000));
+          return Response.json({ ...item, resources });
+        })
+        .mockResolvedValueOnce(new Response(new ReadableStream()))
+        .mockResolvedValueOnce(Response.json({ 1: { fulltext: 'war' } }));
+      const call = read();
+      await vi.advanceTimersByTimeAsync(50_000);
+      const result = await call;
+      expect(result).toMatchObject({
+        match_count: 1,
+        match_page_total: 1,
+        text_matches: [{ page_url: 'https://www.loc.gov/resource/complete/' }],
+      });
+      expect(result.matchNotices?.join(' ')).toContain('stalled');
+      expect(result.matchNotices?.join(' ')).toContain('only the pages scanned');
+    });
+    it('keeps resource order when tile reads resolve in reverse and the offset crosses volumes', async () => {
+      const resources = [volume('first', 2), volume('second', 1)];
+      const pending = Promise.withResolvers<Response>();
+      fetchSpy
+        .mockResolvedValueOnce(Response.json({ ...item, resources }))
+        .mockReturnValueOnce(pending.promise)
+        .mockImplementationOnce(async () => {
+          pending.resolve(Response.json({ 1: { fulltext: 'war' }, 2: { fulltext: 'WAR' } }));
+          return Response.json({ 1: { fulltext: 'War' } });
+        });
+      const result = await getLocApiService().getItem('test', createMockContext(), {
+        ...options,
+        matchOffset: 1,
+      });
+      expect(result).toMatchObject({
+        match_count: 3,
+        match_page_total: 3,
+        text_matches: [
+          { sequence: 2, page_url: 'https://www.loc.gov/resource/first/?sp=2' },
+          { sequence: 1, page_url: 'https://www.loc.gov/resource/second/' },
+        ],
+      });
+    });
+    it('distinguishes malformed JSON from temporary HTML failures', async () => {
+      fetchSpy
+        .mockResolvedValueOnce(Response.json(item))
+        .mockResolvedValueOnce(new Response('{"1":'));
+      const result = await read();
+      expect(result).not.toHaveProperty('match_count');
+      expect(result.matchNotices?.join(' ')).toContain('cannot map');
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
+    it('degrades after network retries without leaking the tile URL', async () => {
+      vi.useFakeTimers();
+      fetchSpy
+        .mockResolvedValueOnce(Response.json(item))
+        .mockRejectedValue(new TypeError(resource.fulltext_derivative));
+      const call = read();
+      await vi.advanceTimersByTimeAsync(50001);
+      const result = await call;
+      expect(result.matchNotices?.join(' ')).toContain('retry');
+      expect(JSON.stringify(result)).not.toContain('.text.json');
+    });
+    it.each([true, false])(
+      'shares the deadline across stalled bodies and queued work, cancelled=%s',
+      async (cancel) => {
+        vi.useFakeTimers();
+        const resources = Array.from({ length: 5 }, (_, i) => volume(`v${i}`, 1));
+        const controller = new AbortController();
+        fetchSpy
+          .mockResolvedValueOnce(Response.json({ ...item, resources }))
+          .mockImplementation(async () => new Response(new ReadableStream()));
+        const call = read(controller.signal);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchSpy).toHaveBeenCalledTimes(4);
+        if (cancel) {
+          controller.abort();
+          await expect(call).rejects.toBe(controller.signal.reason);
+        } else {
+          await vi.advanceTimersByTimeAsync(50000);
+          const result = await call;
+          expect(result).not.toHaveProperty('match_count');
+          for (const name of ['v0', 'v1', 'v2', 'v3', 'v4'])
+            expect(result.matchNotices?.join(' ')).toContain(name);
+        }
+        expect(fetchSpy).toHaveBeenCalledTimes(4);
+      },
+    );
   });
 
   it('lists the first 50 of 582 book pages by default, each addressed by ?sp=N', async () => {

@@ -26,6 +26,7 @@ import {
   UPSTREAM_UNAVAILABLE,
 } from '@/services/http.js';
 import { daysInMonth } from './date-range.js';
+import { type ItemVolume, matchItemText } from './item-text-match.js';
 import { decodeText, htmlToText } from './loc-text.js';
 import {
   lccnFromPermalink,
@@ -58,6 +59,8 @@ import type {
 } from './types.js';
 
 const LOC_BASE = 'https://www.loc.gov';
+
+type RequestPolicy = 'item' | 'page' | { allowStatus: number[] };
 
 /**
  * LOC serves search results only through roughly the first 100,000 matches. A deeper page
@@ -405,11 +408,13 @@ export const ITEM_PAGE_LIMIT_DEFAULT = 50;
 /** Most pages one item response lists — this server's bound on response size. */
 export const ITEM_PAGE_LIMIT_MAX = 100;
 
+/** Leave time to scan completed indexes even when another read stalls through its deadline. */
+const INDEX_SCAN_RESERVE_MS = 1_000;
+
 /** Which of an item's pages a response lists, and whether each carries its files. */
 export type ItemPageWindow = { pageOffset: number; pageLimit: number; includeFiles: boolean };
 
 type RawItemResource = NonNullable<RawLocItemResponse['resources']>[number];
-type RawFileGroup = NonNullable<RawItemResource['files']>[number];
 
 /**
  * Whether a resource's `fulltext_file` is a TEI document transcription: an https tile.loc.gov URL
@@ -448,9 +453,16 @@ function isTranscriptionFile(fulltextFile: unknown): fulltextFile is string {
 function itemPages(
   rawResources: RawItemResource[],
   window: ItemPageWindow,
-): { resources: LocItemResource[]; pages: LocItemPage[]; pageTotal: number } {
+): {
+  resources: LocItemResource[];
+  pages: LocItemPage[];
+  volumes: ItemVolume[];
+  pageTotal: number;
+} {
   const resources: LocItemResource[] = [];
-  const all: Array<{ pageUrl: string; group: RawFileGroup }> = [];
+  const pages: LocItemPage[] = [];
+  const volumes: ItemVolume[] = [];
+  let pageTotal = 0;
   for (const raw of rawResources) {
     const url = raw.url ? normalizeUrl(raw.url) : undefined;
     const groups = url ? (raw.files ?? []) : [];
@@ -467,19 +479,21 @@ function itemPages(
       }),
       ...(isTranscriptionFile(raw.fulltext_file) && { has_transcription: true }),
     });
-    if (!url) continue;
-    groups.forEach((group, i) => {
-      all.push({ pageUrl: groups.length === 1 ? url : withSequence(url, i + 1), group });
+    if (!url || !groups.length) continue;
+    const pageUrl = (sequence: number) => (groups.length === 1 ? url : withSequence(url, sequence));
+    volumes.push({ url, count: groups.length, pageUrl, source: raw.fulltext_derivative });
+    const start = Math.max(0, window.pageOffset - pageTotal);
+    const end = start + window.pageLimit - pages.length;
+    groups.slice(start, end).forEach((group, i) => {
+      pages.push({
+        page_url: pageUrl(start + i + 1),
+        has_text: group.some((file) => file.mimetype === 'text/plain'),
+        ...(window.includeFiles && { files: group.flatMap((file) => file.url ?? []) }),
+      });
     });
+    pageTotal += groups.length;
   }
-  const pages = all
-    .slice(window.pageOffset, window.pageOffset + window.pageLimit)
-    .map(({ pageUrl, group }) => ({
-      page_url: pageUrl,
-      has_text: group.some((file) => file.mimetype === 'text/plain'),
-      ...(window.includeFiles && { files: group.flatMap((file) => file.url ?? []) }),
-    }));
-  return { resources, pages, pageTotal: all.length };
+  return { resources, pages, volumes, pageTotal };
 }
 
 /**
@@ -610,11 +624,11 @@ export class LocApiService {
     url: string,
     ctx: Context,
     attempt: RetryAttempt,
-    opts?: { allowStatus?: number[] },
+    policy: RequestPolicy,
   ): Promise<Response> {
     this.checkRateLimit();
     try {
-      return await this.pacer.run((signal) => this.send(url, ctx, signal, opts), {
+      return await this.pacer.run((signal) => this.send(url, ctx, signal, policy), {
         signal: attempt.signal,
         maxWaitMs: Math.max(0, attempt.remainingMs - LOC_REQUEST_RESERVE_MS),
       });
@@ -639,7 +653,7 @@ export class LocApiService {
     url: string,
     ctx: Context,
     signal: AbortSignal,
-    opts?: { allowStatus?: number[] },
+    policy: RequestPolicy,
   ): Promise<Response> {
     this.checkRateLimit();
     ctx.log.debug('LOC API request', { url });
@@ -664,13 +678,14 @@ export class LocApiService {
     if (response.status === 404) {
       return response; // Caller handles 404
     }
-    // Callers can opt-in to receiving certain non-2xx statuses for graceful handling
-    if (opts?.allowStatus?.includes(response.status)) {
+    // Search interprets its own 400/414 sentinels even when LOC challenges the request.
+    if (typeof policy === 'object' && policy.allowStatus.includes(response.status)) {
       return response;
     }
     if (response.headers.get('cf-mitigated') === 'challenge') {
       throw this.softBlock();
     }
+    if (policy === 'item' && response.status === 503) return response;
     if (!response.ok) {
       throw serviceUnavailable(`LOC API returned HTTP ${response.status}`, {
         status: response.status,
@@ -685,8 +700,8 @@ export class LocApiService {
    *
    * The retry boundary wraps the full pipeline — queue, fetch, body read, and parse — so a socket
    * drop mid-body is retried, not just a failed connection, and a retry re-queues through the
-   * pacer. Only raw network faults retry ({@link isTransientNetworkFault}); the 429 and HTML
-   * soft-block throws below fail fast so a retry never re-hits a rate-limited endpoint.
+   * pacer. Only raw network faults restart this pipeline. An item lookup can recheck a plain
+   * 503 once inside it, after send has classified rate limits and challenges.
    *
    * Neither failure path attaches the request `url` to its error data — it embeds the
    * internal endpoint and query string, and callers already hold the caller-facing
@@ -697,11 +712,30 @@ export class LocApiService {
   private fetchJson<T>(
     url: string,
     ctx: Context,
-    deadlineAt = Date.now() + LOC_CALL_BUDGET_MS,
+    endpoint: 'item' | 'page',
+    deadlineAt: number,
   ): Promise<T> {
+    // LOC can return 503 and then 404 for the same ID. A network retry must not reset this allowance.
+    let rechecked = false;
     return retryWithinBudget(
       async (attempt) => {
-        const response = await this.fetch(url, ctx, attempt);
+        let response = await this.fetch(url, ctx, attempt, endpoint);
+        if (response.status === 503) {
+          const remainingMs = deadlineAt - Date.now();
+          if (!rechecked && remainingMs >= LOC_REQUEST_RESERVE_MS) {
+            rechecked = true;
+            response = await this.fetch(url, ctx, { signal: attempt.signal, remainingMs }, 'item');
+          }
+          if (response.status === 503) {
+            throw serviceUnavailable('LOC API returned HTTP 503', {
+              status: 503,
+              reason: UPSTREAM_UNAVAILABLE,
+              recovery: {
+                hint: 'LOC can return 503 for a missing item or during an outage. Check the ID with libofcongress_search_items. If it is correct, retry in a few minutes.',
+              },
+            });
+          }
+        }
         if (response.status === 404) {
           throw notFound('LOC resource not found');
         }
@@ -878,7 +912,7 @@ export class LocApiService {
   async getItem(
     itemId: string,
     ctx: Context,
-    window: ItemPageWindow = {
+    window: ItemPageWindow & { match?: string; matchOffset?: number } = {
       pageOffset: 0,
       pageLimit: ITEM_PAGE_LIMIT_DEFAULT,
       includeFiles: false,
@@ -889,7 +923,8 @@ export class LocApiService {
     // flattened to %2F, which LOC cannot route.
     const encodedId = itemId.split('/').map(encodeURIComponent).join('/');
     const url = `${LOC_BASE}/item/${encodedId}/?fo=json&at=item,resources,related_items`;
-    const data = await this.fetchJson<RawLocItemResponse>(url, ctx);
+    const deadlineAt = Date.now() + LOC_CALL_BUDGET_MS;
+    const data = await this.fetchJson<RawLocItemResponse>(url, ctx, 'item', deadlineAt);
     const item = data.item;
     if (!item) {
       throw notFound(`LOC item not found: ${itemId}`, { itemId });
@@ -898,7 +933,24 @@ export class LocApiService {
     const physDesc = extractFirstString(item.physical_description ?? item.medium);
     const callNumber = extractFirstString(item.call_number);
 
-    const { resources, pages, pageTotal } = itemPages(data.resources ?? [], window);
+    const { resources, pages, volumes, pageTotal } = itemPages(data.resources ?? [], window);
+    const match = window.match?.trim();
+    const matches = match
+      ? await matchItemText({
+          volumes,
+          pageTotal,
+          match,
+          offset: window.matchOffset ?? 0,
+          signal: ctx.signal,
+          deadlineAt,
+          read: (url) =>
+            this.fetchTileBody(url, ctx, deadlineAt - INDEX_SCAN_RESERVE_MS, {
+              label: 'Page index',
+              operation: 'loc-api-item-index',
+              privateIndex: true,
+            }),
+        })
+      : undefined;
     const nextPageOffset = window.pageOffset + pages.length;
 
     // Top-level related_items are always objects; item.related_items mixes plain strings with
@@ -968,6 +1020,7 @@ export class LocApiService {
       resources,
       pages,
       page_total: pageTotal,
+      ...matches,
       ...(pages.length > 0 && nextPageOffset < pageTotal && { next_page_offset: nextPageOffset }),
       related_items: [...new Set(relatedItems)],
       // Normalize protocol-relative urls (//lccn.loc.gov/...) to https:, matching
@@ -1103,7 +1156,12 @@ export class LocApiService {
       ? `${cleanUrl}&fo=json&at=item,resource,fulltext_service`
       : `${cleanUrl}?fo=json&at=item,resource,fulltext_service`;
 
-    const data = await this.fetchJson<RawLocNewspaperPageResponse>(resourceUrl, ctx, deadlineAt);
+    const data = await this.fetchJson<RawLocNewspaperPageResponse>(
+      resourceUrl,
+      ctx,
+      'page',
+      deadlineAt,
+    );
 
     const res = data.resource;
     if (!res) {
@@ -1239,7 +1297,7 @@ export class LocApiService {
     url: string,
     ctx: Context,
     deadlineAt: number,
-    read: { label: string; operation: string },
+    read: { label: string; operation: string; privateIndex?: boolean },
   ): Promise<{ body: string } | { miss: 'unavailable' }> {
     if (deadlineAt <= Date.now()) {
       ctx.log.warning(`${read.label} fetch skipped — no time left in the call budget`);
@@ -1250,11 +1308,12 @@ export class LocApiService {
       const parsedUrl = new URL(url);
       parsedUrl.searchParams.delete('q');
       const fileUrl = parsedUrl.toString();
-      ctx.log.debug(`Fetching ${read.label}`, { url: fileUrl });
+      if (!read.privateIndex) ctx.log.debug(`Fetching ${read.label}`, { url: fileUrl });
       const file = await retryWithinBudget(
         async ({ signal }) => {
           const response = await fetch(fileUrl, {
             headers: { 'User-Agent': this.userAgent },
+            ...(read.privateIndex && { redirect: 'error', credentials: 'omit' }),
             signal,
           });
           return response.ok
@@ -1270,7 +1329,7 @@ export class LocApiService {
       body = file.text;
     } catch (err) {
       if (ctx.signal.aborted) throw err;
-      ctx.log.warning(`${read.label} fetch failed`, { error: String(err) });
+      ctx.log.warning(`${read.label} fetch failed`);
       return { miss: 'unavailable' };
     }
     if (HTML_RESPONSE_RE.test(body)) {

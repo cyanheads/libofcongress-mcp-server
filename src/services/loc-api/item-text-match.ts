@@ -1,0 +1,173 @@
+/**
+ * @fileoverview Search page-indexed OCR in item order, independently of the listed page window.
+ * @module services/loc-api/item-text-match
+ */
+
+import { setImmediate } from 'node:timers/promises';
+import { matchPageText } from './page-text-match.js';
+import type { LocItemDetail } from './types.js';
+
+/** Maximum number of matching pages returned at each offset. */
+export const MATCH_PAGE_LIMIT = 10;
+const CONCURRENCY = 3;
+
+/** An addressable resource and the same URL mapping used to list its pages. */
+export type ItemVolume = {
+  url: string;
+  count: number;
+  source: unknown;
+  pageUrl: (sequence: number) => string;
+};
+
+type IndexRead = (url: string) => Promise<{ body: string } | { miss: 'unavailable' }>;
+type Scan = {
+  volumes: ItemVolume[];
+  pageTotal: number;
+  match: string;
+  offset: number;
+  signal: AbortSignal;
+  deadlineAt: number;
+  read: IndexRead;
+};
+
+/** Reject the entire file on one bad mapping. Integer property keys enumerate in sequence order. */
+function parseIndex(body: string, count: number) {
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch (error) {
+    if (error instanceof SyntaxError) return;
+    throw error;
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+  const entries: { sequence: number; text: string }[] = [];
+  const fields: [string, unknown][] = Object.entries(data);
+  for (const [key, value] of fields) {
+    const sequence = Number(key);
+    if (
+      !Number.isInteger(sequence) ||
+      sequence < 1 ||
+      sequence > count ||
+      String(sequence) !== key ||
+      !value ||
+      typeof value !== 'object' ||
+      !('fulltext' in value) ||
+      typeof value.fulltext !== 'string'
+    )
+      return;
+    entries.push({ sequence, text: value.fulltext });
+  }
+  return entries.length ? entries : undefined;
+}
+
+async function loadIndex(source: unknown, read: IndexRead) {
+  if (source === undefined || source === null || source === '')
+    return { reason: 'LOC lists no page text index.' };
+  const invalid = { reason: 'LOC lists no usable page text index URL.' };
+  if (typeof source !== 'string') return invalid;
+  const url = URL.parse(source.startsWith('//') ? `https:${source}` : source);
+  if (
+    url?.origin !== 'https://tile.loc.gov' ||
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    !url.pathname.endsWith('.json')
+  )
+    return invalid;
+  const file = await read(url.href);
+  return 'miss' in file
+    ? { reason: 'The index could not be read in this call. Please retry.' }
+    : file;
+}
+
+/** A missing count means no page was searched. Each page URL comes from the item page listing. */
+export async function matchItemText({
+  volumes,
+  pageTotal,
+  match,
+  offset,
+  signal,
+  deadlineAt,
+  read,
+}: Scan) {
+  const matchNotices: string[] = [];
+  const matches: NonNullable<LocItemDetail['text_matches']> = [];
+  let total = 0;
+  let occurrences = 0;
+  let scanned = 0;
+  if (!volumes.length) matchNotices.push('This item has no addressable pages to search.');
+  // Hold at most one batch of index bodies. Process them in catalog order, even on a slow first read.
+  for (let i = 0; i < volumes.length; i += CONCURRENCY) {
+    signal.throwIfAborted();
+    const batch = await Promise.all(
+      volumes.slice(i, i + CONCURRENCY).map(async (volume) => ({
+        ...volume,
+        file: await loadIndex(volume.source, read),
+      })),
+    );
+    signal.throwIfAborted();
+    for (const { url, count, pageUrl, file } of batch) {
+      if ('reason' in file) {
+        matchNotices.push(`Skipped ${url} — ${file.reason}`);
+        continue;
+      }
+      if (Date.now() >= deadlineAt) {
+        matchNotices.push(`Skipped ${url} — the call ran out of time. Please retry.`);
+        continue;
+      }
+      const entries = parseIndex(file.body, count);
+      if (!entries) {
+        matchNotices.push(`Skipped ${url} — cannot map the text index to this resource's pages.`);
+        continue;
+      }
+      let done = 0;
+      for (const { sequence, text } of entries) {
+        // Yield between stretches of synchronous OCR work to observe an in-flight cancellation.
+        if (done && done % 64 === 0) await setImmediate();
+        signal.throwIfAborted();
+        if (Date.now() >= deadlineAt) break;
+        const found = matchPageText(text, match);
+        done++;
+        if (!found.matchCount) continue;
+        occurrences += found.matchCount;
+        total++;
+        if (total <= offset || matches.length === MATCH_PAGE_LIMIT) continue;
+        const page_url = pageUrl(sequence);
+        matches.push({
+          page_url,
+          sequence,
+          match_count: found.matchCount,
+          passages: found.passages,
+        });
+        if (found.cut)
+          matchNotices.push(
+            `Showing ${found.passages.length} passages for ${page_url}. Some occurrences are outside these passages. Try a narrower match.`,
+          );
+      }
+      scanned += done;
+      if (done < count) {
+        const why =
+          done < entries.length
+            ? 'The call ran out of time. Please retry.'
+            : 'LOC supplied text for only part of this resource.';
+        matchNotices.push(`Scanned ${done} of ${count} pages of ${url}. ${why}`);
+      }
+    }
+  }
+  if (!scanned) return { matchNotices };
+  if (scanned < pageTotal) matchNotices.push('Counts cover only the pages scanned.');
+  if (!total)
+    matchNotices.push('No matches in the scanned pages. Try another spelling or fewer words.');
+  else if (offset >= total)
+    matchNotices.push(
+      `match_offset ${offset} is past the last matching page. Use a match_offset from 0 to ${total - 1}.`,
+    );
+  const next = offset + matches.length;
+  return {
+    match_count: occurrences,
+    match_page_total: total,
+    text_matches: matches,
+    ...(next < total && { next_match_offset: next }),
+    ...(matchNotices.length && { matchNotices }),
+  };
+}

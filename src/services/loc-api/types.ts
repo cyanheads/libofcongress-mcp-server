@@ -194,6 +194,8 @@ export type RawLocItemResponse = {
      * other American Memory manuscripts, a `.txt` volume text on books and crowd transcriptions.
      */
     fulltext_file?: string;
+    /** A separate page-indexed OCR file on some digitized books. Never a public result field. */
+    fulltext_derivative?: unknown;
     /**
      * One group per page: every derivative of that page (IIIF sizes, JP2, TIFF master, text).
      * A `text/plain` entry carries the page's text service; it may have no `url` of its own.
@@ -357,6 +359,18 @@ export type LocItemDetail = {
   page_total: number;
   /** Offset of the page after this window. Absent when the window reaches the last page. */
   next_page_offset?: number;
+  /** Totals cover the scanned pages only. Omitted if no page could be scanned. */
+  match_count?: number;
+  match_page_total?: number;
+  text_matches?: Array<{
+    page_url: string;
+    sequence: number;
+    match_count: number;
+    passages: string[];
+  }>;
+  next_match_offset?: number;
+  /** Service-only coverage and passage disclosures, delivered as tool enrichment. */
+  matchNotices?: string[];
   related_items: string[];
   url: string;
 };

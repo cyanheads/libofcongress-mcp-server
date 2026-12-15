@@ -49,6 +49,15 @@ export const locSearchNewspapers = tool('libofcongress_search_newspapers', {
   description:
     "Search historical newspaper pages in the Chronicling America corpus. Returns matching pages with the opening of each page's OCR text (~500 characters), publication title, date, the states LOC indexes the title under, the page's languages, and the page URL needed for libofcongress_get_newspaper_page. Filters by keyword, date range, indexed state/province, newspaper title, and language. The excerpt is the page's first lines, not the text around the match: to read where the query occurs, call libofcongress_get_newspaper_page with the returned url field and this query as its match, which returns the passages around each occurrence; omit match for the full page text. OCR quality varies: 19th-century and degraded materials may contain fragmented or garbled text. To discover the newspaper_title, state, and language values the filters accept for a search, set include_facets to get its top newspaper_title_facets, state_facets, and language_facets.",
   annotations: { readOnlyHint: true, openWorldHint: true },
+  inputAliases: {
+    q: 'query',
+    keyword: 'query',
+    keywords: 'query',
+    date1: 'date_start',
+    start_date: 'date_start',
+    date2: 'date_end',
+    end_date: 'date_end',
+  },
   input: z.object({
     query: z
       .string()
@@ -99,10 +108,9 @@ export const locSearchNewspapers = tool('libofcongress_search_newspapers', {
       .number()
       .int()
       .min(1)
-      .max(1000)
       .default(25)
       .describe(
-        'Results per page. Default 25. A page holds at most 100 results: a larger limit (up to 1000) is served as a 100-result page, and page then counts 100-result pages.',
+        `Results per page. Default 25. Larger requests use at most ${LOC_MAX_PAGE_SIZE} results per page. Page numbers follow the served page size.`,
       ),
     page: z
       .number()

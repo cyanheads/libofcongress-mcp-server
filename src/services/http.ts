@@ -31,9 +31,9 @@ const RETRY_BASE_DELAY_MS = 1_100;
 
 /**
  * Retry predicate scoped to raw network faults. LOC blocks the caller's IP for ~1 hour once its
- * 20 req/min limit trips, so any status-derived error — rate limit, service-unavailable, HTML
- * soft-block, not-found — must fail fast rather than re-hit a possibly blocked endpoint, and a
- * pacer shed is local backpressure the caller waits out, not this loop. Raw `fetch` rejections
+ * 20 req/min limit trips, so this loop never retries a status-derived error or a pacer shed.
+ * The item endpoint alone can recheck a plain 503 once inside the same network retry budget,
+ * after excluding a challenge. Raw `fetch` rejections
  * (socket drops, connection resets, DNS failures) surface as non-`McpError` throws and are the
  * class worth retrying. A `SyntaxError` is not one of them: a socket drop mid-body rejects the
  * body read itself, so a parse failure means a complete but malformed body, which a re-send

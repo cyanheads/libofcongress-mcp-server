@@ -138,6 +138,153 @@ describe('locGetNewspaperPage upstream text (#65)', () => {
     expect(contentText(result)).toContain(`\n\`\`\`\n${TITANIC_OCR_EXCERPT}\n\`\`\``);
   });
 
+  it.each(['', '  ', 'needle'])(
+    'keeps unsliced OCR and passage responses for match %j',
+    async (match) => {
+      servePage(PAGE_ITEM, 'a needle 🖋');
+      const result = await runToolContract(locGetNewspaperPage, {
+        page_url: PAGE_URL,
+        match,
+      });
+      const page = structured(result);
+      expect(page).not.toHaveProperty('text_total');
+      expect(page).not.toHaveProperty('next_offset');
+      expect(page.ocr_text).toBe(match.trim() ? '' : 'a needle 🖋');
+      if (match.trim()) {
+        expect(page).toMatchObject({ match_count: 1, matches: ['a needle 🖋'] });
+        expect(contentText(result)).toContain('**Match count:** 1\n\n**Passage 1**');
+      } else {
+        expect(page).not.toHaveProperty('matches');
+      }
+      expect(contentText(result)).toContain('\n```\na needle 🖋\n```');
+      expect(contentText(result)).not.toMatch(/Text total|Next offset/);
+    },
+  );
+
+  describe('text slices (#94)', () => {
+    it('follows offsets across supplementary characters, whitespace and Markdown on both surfaces', async () => {
+      const parts = ['a🖋', '\n ', '\n```\n<b>&\n', '🖋'];
+      const text = parts.join('');
+      servePage(PAGE_ITEM, text);
+      let offset: number | undefined;
+      let joined = '';
+      for (const part of parts) {
+        const result = await runToolContract(locGetNewspaperPage, {
+          page_url: PAGE_URL,
+          match: '   ',
+          ...(offset !== undefined && { text_offset: offset }),
+          text_limit: Array.from(part).length,
+        });
+        const sc = structured(result);
+        expect(sc).toMatchObject({
+          ocr_text: part,
+          text_total: 15,
+          text_scope: 'page',
+          sequence: 1,
+        });
+        expect(sc).not.toHaveProperty('notice');
+        expect(sc).not.toHaveProperty('matches');
+        joined += sc.ocr_text;
+        const rendered = contentText(result);
+        expect(rendered).toContain('**Text total:** 15');
+        const fence = part.includes('```') ? '````' : '```';
+        expect(rendered.endsWith(`\n\n${fence}\n${part}\n${fence}`)).toBe(true);
+        if (joined !== text) {
+          offset = Array.from(joined).length;
+          expect(sc.next_offset).toBe(offset);
+          expect(rendered).toContain(`**Next offset:** ${offset}\n`);
+        } else {
+          expect(sc).not.toHaveProperty('next_offset');
+          expect(rendered).not.toContain('Next offset');
+        }
+      }
+      expect(joined).toBe(text);
+    });
+
+    it.each([
+      [{ text_offset: 1 }, '🖋b'],
+      [{ text_offset: 2, text_limit: Number.MAX_SAFE_INTEGER }, 'b'],
+      [{ text_offset: 3 }, ''],
+      [{ text_offset: Number.MAX_SAFE_INTEGER, text_limit: 1 }, ''],
+    ] as const)(
+      'reads through the end for %j without a blank-page notice',
+      async (args, expected) => {
+        servePage(PAGE_ITEM, 'a🖋b');
+        const result = await runToolContract(locGetNewspaperPage, {
+          page_url: PAGE_URL,
+          ...args,
+        });
+        const sc = structured(result);
+        expect(sc).toMatchObject({ ocr_text: expected, text_total: 3 });
+        expect(sc).not.toHaveProperty('notice');
+        expect(sc).not.toHaveProperty('next_offset');
+        expect(contentText(result)).toContain('**Text total:** 3');
+        expect(contentText(result)).not.toMatch(/blank|Next offset/);
+        if (expected) expect(contentText(result)).toContain(fencedText(expected));
+        else expect(contentText(result)).not.toContain('```');
+      },
+    );
+
+    it('preserves the blank-page notice alongside a known zero total', async () => {
+      servePage(PAGE_ITEM, '[NO TEXT AVAILABLE FOR THIS PAGE]');
+      const result = await runToolContract(locGetNewspaperPage, {
+        page_url: PAGE_URL,
+        text_offset: 0,
+      });
+      const notice = "LOC's text for this page is empty; the page may be blank.";
+      expect(structured(result)).toMatchObject({
+        ocr_text: '',
+        text_total: 0,
+        notice,
+      });
+      expect(structured(result)).not.toHaveProperty('next_offset');
+      expect(contentText(result)).toContain('**Text total:** 0');
+      expect(contentText(result)).toContain(notice);
+    });
+
+    it.each([{ text_offset: 0 }, { text_limit: 1 }])(
+      'rejects match with %j before fetching',
+      async (args) => {
+        const result = await runToolContract(locGetNewspaperPage, {
+          page_url: PAGE_URL,
+          match: ' term ',
+          ...args,
+        });
+        const hint =
+          'Omit match to read in parts, or omit text_offset and text_limit to search for passages.';
+        expect(wireError(result)).toMatchObject({
+          code: -32602,
+          data: { reason: 'mixed_text_modes', recovery: { hint } },
+        });
+        expect(contentText(result)).toContain(hint);
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      { text_limit: 0 },
+      { text_limit: 1.2 },
+      { text_limit: Number.MAX_SAFE_INTEGER + 1 },
+      { text_offset: -1 },
+      { text_offset: 0.5 },
+      { text_offset: Number.MAX_SAFE_INTEGER + 1 },
+    ])('rejects invalid slice bounds %j before fetching', async (args) => {
+      const result = await runToolContract(locGetNewspaperPage, {
+        page_url: PAGE_URL,
+        ...args,
+      });
+      expect(wireError(result)).toMatchObject({
+        code: -32602,
+        data: {
+          reason: 'invalid_arguments',
+          issues: [{ path: Object.keys(args) }],
+        },
+      });
+      expect(contentText(result)).toContain(Object.keys(args)[0]);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    });
+  });
+
   it('escapes markup in the publication metadata in content[] only', async () => {
     servePage(
       {
@@ -633,6 +780,22 @@ describe('locGetNewspaperPage', () => {
           item_id: 'magbell.02800101',
         });
         expect(sc).not.toHaveProperty('notice');
+        expect(contentText(result)).toBe(`${IMAGE_ONLY_HEAD}\n${IMAGE_ONLY_LINE}`);
+        expect(spy).toHaveBeenCalledTimes(1);
+      });
+
+      it('omits slice lengths on image-only pages', async () => {
+        const spy = route({ '2': MANUSCRIPT_IMAGE_ONLY_PAGE_2 }, {});
+        const result = await runToolContract(locGetNewspaperPage, {
+          page_url: IMAGE_ONLY_PAGE,
+          text_limit: 1,
+        });
+        expect(structured(result)).toMatchObject({
+          ocr_available: false,
+          ocr_text: '',
+        });
+        expect(structured(result)).not.toHaveProperty('text_total');
+        expect(structured(result)).not.toHaveProperty('next_offset');
         expect(contentText(result)).toBe(`${IMAGE_ONLY_HEAD}\n${IMAGE_ONLY_LINE}`);
         expect(spy).toHaveBeenCalledTimes(1);
       });
@@ -1136,6 +1299,29 @@ describe('locGetNewspaperPage', () => {
       expect(tileRequests(spy)).toEqual([GETTYSBURG_FILE, GETTYSBURG_FILE]);
     });
 
+    it('slices the reading text and keeps its attribution and scope', async () => {
+      serveDocument(GETTYSBURG_NICOLAY_PAGE_1, tileFile(GETTYSBURG_NICOLAY_TEI));
+      const page_url = `${GETTYSBURG}?sp=1`;
+      const result = await runToolContract(locGetNewspaperPage, {
+        page_url,
+        text_offset: 8,
+        text_limit: 7,
+      });
+      expect(structured(result)).toMatchObject({
+        ocr_text: 'Lincoln',
+        text_total: 1430,
+        next_offset: 15,
+        text_scope: 'document',
+        text_attribution: KNOX_COLLEGE,
+        segment_count: 4,
+      });
+      expect(contentText(result)).toContain('**Text scope:** document');
+      expect(contentText(result)).toContain(
+        `**Text attribution:** ${KNOX_COLLEGE}\n**Text total:** 1430`,
+      );
+      expect(contentText(result)).toContain('**Next offset:** 15\n\n```\nLincoln\n```');
+    });
+
     it('returns a printed pamphlet’s transcription with its printed footnote and display type, and no attribution where LOC names none, on both surfaces', async () => {
       const spy = serveDocument(
         RARE_BOOK_PAMPHLET_PAGE_1,
@@ -1188,7 +1374,14 @@ describe('locGetNewspaperPage', () => {
           match: 'four score',
         });
 
-        for (const result of [whole, matched]) {
+        const sliced = await runToolContract(locGetNewspaperPage, {
+          page_url: `${GETTYSBURG}?sp=1`,
+          text_limit: 5,
+        });
+        for (const result of [whole, matched, sliced]) {
+          expect(structured(result)).not.toHaveProperty('text_total');
+          expect(structured(result)).not.toHaveProperty('next_offset');
+          expect(contentText(result)).not.toMatch(/Text total|Next offset/);
           expect(result.isError).toBeFalsy();
           const sc = structured(result);
           expect(sc).toMatchObject({
