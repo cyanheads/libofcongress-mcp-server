@@ -138,7 +138,7 @@ describe('locGetNewspaperPage upstream text (#65)', () => {
     expect(contentText(result)).toContain(`\n\`\`\`\n${TITANIC_OCR_EXCERPT}\n\`\`\``);
   });
 
-  it.each(['', '  ', 'needle'])(
+  it.each(['', '  ', 'needle', '"" needle', '"needle'])(
     'keeps unsliced OCR and passage responses for match %j',
     async (match) => {
       servePage(PAGE_ITEM, 'a needle 🖋');
@@ -160,6 +160,19 @@ describe('locGetNewspaperPage upstream text (#65)', () => {
       expect(contentText(result)).not.toMatch(/Text total|Next offset/);
     },
   );
+
+  it.each(['""', '" \t "', '"'])('rejects a termless match %j before fetching', async (match) => {
+    servePage(PAGE_ITEM, 'text');
+    const result = await runToolContract(locGetNewspaperPage, { page_url: PAGE_URL, match });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    const hint = 'Supply words or a nonempty double-quoted phrase, or omit match.';
+    expect(wireError(result)).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason: 'invalid_match', retryable: false, recovery: { hint } },
+    });
+    expect(contentText(result)).toContain('reason invalid_match');
+    expect(renderedContentText(result)).toContain(hint);
+  });
 
   describe('text slices (#94)', () => {
     it('follows offsets across supplementary characters, whitespace and Markdown on both surfaces', async () => {
@@ -242,7 +255,7 @@ describe('locGetNewspaperPage upstream text (#65)', () => {
       expect(contentText(result)).toContain(notice);
     });
 
-    it.each([{ text_offset: 0 }, { text_limit: 1 }])(
+    it.each([{ text_offset: 0 }, { text_limit: 1 }, { match: '""', text_offset: 0 }])(
       'rejects match with %j before fetching',
       async (args) => {
         const result = await runToolContract(locGetNewspaperPage, {
@@ -969,7 +982,7 @@ describe('locGetNewspaperPage', () => {
       const NO_MATCH_NOTICE =
         'Nothing on this page matched the match terms. OCR misreads and words split across a line break can hide an occurrence, and libofcongress_search_newspapers matches more loosely than this literal scan; try another spelling or fewer words, or omit match to read the whole page.';
       const CUT_NOTICE =
-        'Showing 10 passages, chosen around the rarest match terms first; match_count counts every occurrence on the page. Omit match to read the whole page, which holds the rest; a narrower match (a quoted phrase or a rarer word) needs fewer passages.';
+        'More passages follow. Pass next_match_offset (10) as match_offset with the same page_url and match. match_count counts every occurrence on the page.';
       const servePage1 = () =>
         route(
           { '1': NEWSPAPER_PAGE_1 },
@@ -1027,8 +1040,54 @@ describe('locGetNewspaperPage', () => {
         expect(sc).toMatchObject({ ocr_text: '', match_count: 35, notice: CUT_NOTICE });
         expect(sc.matches).toHaveLength(10);
         expect(contentText(lower)).toContain(`${TRIBUNE_HEAD}${passagesText(sc)}`);
-        expect(contentText(lower)).toContain(CUT_NOTICE);
+        expect(renderedContentText(lower)).toContain(CUT_NOTICE);
+        expect(sc.next_match_offset).toBe(10);
         expect(structured(upper)).toEqual(sc);
+      });
+
+      it('pages merged passages independently of occurrence counts on both surfaces', async () => {
+        servePage1();
+        const query = { page_url: TRIBUNE_PAGE_1, match: '"the titanic"' };
+        const first = await runToolContract(locGetNewspaperPage, { ...query, match_limit: 2 });
+        expect(structured(first)).toMatchObject({ match_count: 22, next_match_offset: 2 });
+        expect(structured(first).matches).toHaveLength(2);
+        expect(contentText(first)).toContain('**Next match offset:** 2');
+        expect(renderedContentText(first)).toContain(structured(first).notice);
+        const tail = await runToolContract(locGetNewspaperPage, { ...query, match_offset: 2 });
+        expect(structured(tail).matches).toHaveLength(7);
+        expect(structured(tail)).not.toHaveProperty('next_match_offset');
+        expect(contentText(tail)).not.toContain('Next match offset');
+        const past = await runToolContract(locGetNewspaperPage, { ...query, match_offset: 9 });
+        expect(structured(past)).toMatchObject({ match_count: 22, matches: [] });
+        expect(structured(past).notice).toContain('0 to 8');
+        expect(renderedContentText(past)).toContain(structured(past).notice);
+      });
+
+      it.each([undefined, '  '])('ignores passage options with match %j', async (match) => {
+        servePage1();
+        const result = await runToolContract(locGetNewspaperPage, {
+          page_url: TRIBUNE_PAGE_1,
+          match,
+          match_limit: 1,
+          match_offset: 20,
+        });
+        expect(structured(result).ocr_text).toBe(TRIBUNE_PAGE_1_TEXT);
+        expect(structured(result)).not.toHaveProperty('next_match_offset');
+      });
+
+      it.each([
+        { match_offset: -1 },
+        { match_offset: 0.5 },
+        { match_limit: 0 },
+        { match_limit: 1.5 },
+      ])('rejects invalid passage options %o', async (opts) => {
+        const result = await runToolContract(locGetNewspaperPage, {
+          page_url: TRIBUNE_PAGE_1,
+          match: 'hit',
+          ...opts,
+        });
+        expect(wireError(result).code).toBe(JsonRpcErrorCode.InvalidParams);
+        expect(contentText(result)).toContain(Object.keys(opts)[0]);
       });
 
       it('returns no passages and the no-match notice when nothing matches, on both surfaces', async () => {
@@ -1440,7 +1499,7 @@ describe('locGetNewspaperPage', () => {
     describe('match over the largest transcription found (mal0773800)', () => {
       const FIRST_INAUGURAL = 'https://www.loc.gov/resource/mal.0773800/?sp=1';
       const CUT_NOTICE =
-        'Showing 10 passages, chosen around the rarest match terms first; match_count counts every occurrence in the document. Omit match to read the whole transcription, which holds the rest; a narrower match (a quoted phrase or a rarer word) needs fewer passages.';
+        'More passages follow. Pass next_match_offset (10) as match_offset with the same page_url and match. match_count counts every occurrence in the document.';
       const NO_MATCH_NOTICE =
         "Nothing in this document's transcription matched the match terms. This is a literal scan, and a word split across a line break can hide an occurrence; try another spelling or fewer words, or omit match to read the whole transcription.";
 
@@ -1512,7 +1571,8 @@ describe('locGetNewspaperPage', () => {
         expect(sc).toMatchObject({ ocr_text: '', match_count: 553, notice: CUT_NOTICE });
         expect(sc.matches).toHaveLength(10);
         expectPassageBounds(result, document, ['the', 'people', 'of', 'union']);
-        expect(contentText(result)).toContain(CUT_NOTICE);
+        expect(renderedContentText(result)).toContain(CUT_NOTICE);
+        expect(sc.next_match_offset).toBe(10);
       });
 
       it('names the document, not the page, when nothing in the transcription matches', async () => {
@@ -1531,6 +1591,42 @@ describe('locGetNewspaperPage', () => {
           notice: NO_MATCH_NOTICE,
         });
         expect(contentText(result)).toContain(NO_MATCH_NOTICE);
+      });
+
+      it('walks the transcription with changing limits and keeps the same passage order', async () => {
+        serveDocument(FIRST_INAUGURAL_PAGE_1, tileFile(FIRST_INAUGURAL_TEI));
+        const input = { page_url: FIRST_INAUGURAL, match: 'the people of the Union' };
+        const whole = await runToolContract(locGetNewspaperPage, {
+          ...input,
+          match_limit: Number.MAX_SAFE_INTEGER,
+        });
+        const all = structured(whole).matches as string[];
+        expect(all.length).toBeGreaterThan(10);
+        expect(structured(whole)).not.toHaveProperty('next_match_offset');
+        const seen: string[] = [];
+        for (const match_limit of [3, 7, 1, Number.MAX_SAFE_INTEGER]) {
+          const result = await runToolContract(locGetNewspaperPage, {
+            ...input,
+            match_offset: seen.length,
+            match_limit,
+          });
+          const sc = structured(result);
+          expect(sc.match_count).toBe(553);
+          const passages = sc.matches as string[];
+          expect(passages).toEqual(all.slice(seen.length, seen.length + match_limit));
+          for (const passage of passages)
+            expect(contentText(result)).toContain(fencedText(passage));
+          seen.push(...passages);
+          if (seen.length === all.length) {
+            expect(sc).not.toHaveProperty('next_match_offset');
+            expect(sc).not.toHaveProperty('notice');
+            break;
+          }
+          expect(sc.next_match_offset).toBe(seen.length);
+          expect(contentText(result)).toContain(`**Next match offset:** ${seen.length}`);
+          expect(renderedContentText(result)).toContain(sc.notice);
+        }
+        expect(seen).toEqual(all);
       });
     });
   });
@@ -1558,6 +1654,49 @@ describe('locGetNewspaperPage', () => {
     const servePage1 = () =>
       serve({ '/resource/sn83030214/1912-04-16/ed-1/?sp=1': NEWSPAPER_PAGE_1 });
 
+    it.each([undefined, 0, 1, 8])('reads a bare resource with count %j', async (count) => {
+      const page_url = 'https://www.loc.gov/resource/mss34736.01001/';
+      serve({ '/resource/mss34736.01001/?sp=null': { resource: { segment_count: count } } });
+      const result = await runToolContract(locGetNewspaperPage, { page_url });
+      const page = structured(result);
+      expect(page).toMatchObject({ page_url, ocr_available: false });
+      if (count) {
+        expect(page.sequence).toBe(1);
+        expect(contentText(result)).toContain(`**Sequence:** 1 of ${count}`);
+      } else {
+        expect(page).not.toHaveProperty('sequence');
+        expect(contentText(result)).not.toContain('**Sequence:**');
+      }
+      if (count === 8) {
+        expect(page.notice).toContain('page 1 of 8');
+        expect(page.notice).toContain('?sp=N');
+        expect(page.notice).not.toContain('item_id');
+        expect(renderedContentText(result)).toContain(page.notice);
+      } else {
+        expect(page).not.toHaveProperty('notice');
+      }
+    });
+
+    it.each(['Hello World', ''])(
+      'combines the default with the notice for text %j',
+      async (text) => {
+        serveByHost({
+          'www.loc.gov': NEWSPAPER_PAGE_1,
+          'tile.loc.gov': { '/0001.xml': { full_text: text } },
+        });
+        const result = await runToolContract(locGetNewspaperPage, {
+          page_url: 'https://www.loc.gov/resource/sn83030214/1912-04-16/ed-1/?q=titanic',
+          match: 'xyz',
+        });
+        const page = structured(result);
+        expect(page).toMatchObject({ sequence: 1, segment_count: 14, match_count: 0 });
+        expect(page.notice).toContain('page 1 of 14');
+        expect(page.notice).toContain('libofcongress_get_item');
+        expect(page.notice).toContain(text ? 'Nothing on this page matched' : 'may be blank');
+        expect(renderedContentText(result)).toContain(page.notice);
+      },
+    );
+
     // The accepted and rejected link forms are tabled in loc-urls.test.ts; these prove the tool
     // requests and returns the page URL normalizePageUrl reads.
     it.each([
@@ -1577,6 +1716,7 @@ describe('locGetNewspaperPage', () => {
       const text = contentText(result);
       expect(text).toContain(`**URL:** ${PAGE_1}`);
       expect(text).toContain('**Sequence:** 1 of 14');
+      expect(structured(result)).not.toHaveProperty('notice');
       const requested = new URL(String(spy.mock.calls[0]![0]));
       expect(`${requested.origin}${requested.pathname}`).toBe(
         'https://www.loc.gov/resource/sn83030214/1912-04-16/ed-1/',
@@ -1808,6 +1948,9 @@ describe('locGetNewspaperPage', () => {
 
   it.each([
     'https://example.com/not-loc',
+    `${PAGE_URL}&sp=4`,
+    'https://www.loc.gov/resource/sn83030214/1912-04-16/ed-1/seq-1/?sp=4',
+    'https://chroniclingamerica.loc.gov/lccn/sn83030214/1912-04-16/ed-1/seq-1/?sp=4',
     'not-a-url-at-all',
     'https://www.loc.gov/../../etc/passwd',
   ])(

@@ -38,9 +38,10 @@ const BARE_ITEM_ID = new RegExp(`^${ID_PATH}/?$`);
 const HOST_FIRST = /^(?:(?:[A-Za-z0-9-]+\.)*loc\.gov(?:\/|$)|[^/.]*\.[^/]*\/)/;
 
 const RESOURCE_URL = new RegExp(`^${LOC_ORIGIN}(/resource/${ID_PATH}/?)(?:\\?([^#]*))?(?:#.*)?$`);
-const RESOURCE_SEQ_PATH = new RegExp(`^/resource/(${NEWSPAPER_ISSUE})/seq-([1-9]\\d*)/?$`);
+// Capture malformed selectors too, so they can't fall through as bare resource IDs.
+const RESOURCE_SEQ_PATH = new RegExp(`^/resource/(${NEWSPAPER_ISSUE})/seq-(.*)$`);
 const CHRONICLING_AMERICA_PAGE = new RegExp(
-  `^(?:https?://)?(?:chroniclingamerica\\.loc\\.gov|(?:www\\.)?loc\\.gov/chroniclingamerica)/lccn/(${NEWSPAPER_ISSUE})/seq-([1-9]\\d*)/?(?:[?#].*)?$`,
+  `^(?:https?://)?(?:chroniclingamerica\\.loc\\.gov|(?:www\\.)?loc\\.gov/chroniclingamerica)/lccn/(${NEWSPAPER_ISSUE})/seq-([1-9]\\d*)/?(?:\\?([^#]*))?(?:#.*)?$`,
 );
 const RESOURCE_ISSUE_PATH = new RegExp(`^/resource/(${NEWSPAPER_ISSUE})/$`);
 const PAGE_SEQUENCE = /^[1-9]\d*$/;
@@ -92,6 +93,26 @@ export function newspaperIssueId(pathname: string): string | undefined {
   return RESOURCE_ISSUE_PATH.exec(pathname)?.[1];
 }
 
+/** A positive decimal page number representable exactly on the wire. */
+export function pageSequence(raw: string): number | undefined {
+  if (!PAGE_SEQUENCE.test(raw)) return;
+  const sequence = Number(raw);
+  return Number.isSafeInteger(sequence) ? sequence : undefined;
+}
+
+/** Every sp must agree with the path and each other. */
+function pageLink(path: string, query?: string, sequence?: string): string | undefined {
+  if (query) {
+    for (const sp of new URLSearchParams(query).getAll('sp')) {
+      if (sequence !== undefined && sequence !== sp) return;
+      sequence = sp;
+    }
+  }
+  if (sequence === undefined) return `${LOC_RESOURCE_ORIGIN}${path}`;
+  if (pageSequence(sequence) === undefined) return;
+  return `${LOC_RESOURCE_ORIGIN}${path}?sp=${sequence}`;
+}
+
 /**
  * The `https://www.loc.gov/resource/…` page URL for `raw`, or undefined when `raw` names no single
  * page. Accepts a `/resource/` URL over http or https, with or without `www.` or a scheme, keeping
@@ -105,14 +126,13 @@ export function normalizePageUrl(raw: string): string | undefined {
   const value = raw.trim();
   const chroniclingAmerica = CHRONICLING_AMERICA_PAGE.exec(value);
   if (chroniclingAmerica) {
-    return `${LOC_RESOURCE_ORIGIN}/resource/${chroniclingAmerica[1]}/?sp=${chroniclingAmerica[2]}`;
+    const [, issue, sequence, query] = chroniclingAmerica;
+    return pageLink(`/resource/${issue}/`, query, sequence);
   }
   const resource = RESOURCE_URL.exec(value);
   if (!resource) return;
   const [, path = '', query = ''] = resource;
   const seqPath = RESOURCE_SEQ_PATH.exec(path);
-  if (seqPath) return `${LOC_RESOURCE_ORIGIN}/resource/${seqPath[1]}/?sp=${seqPath[2]}`;
-  const sequence = new URLSearchParams(query).get('sp');
-  if (sequence === null) return `${LOC_RESOURCE_ORIGIN}${path}`;
-  return PAGE_SEQUENCE.test(sequence) ? `${LOC_RESOURCE_ORIGIN}${path}?sp=${sequence}` : undefined;
+  if (seqPath) return pageLink(`/resource/${seqPath[1]}/`, query, seqPath[2]?.replace(/\/$/, ''));
+  return pageLink(path, query);
 }

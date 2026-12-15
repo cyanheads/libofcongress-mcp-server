@@ -10,6 +10,7 @@ import { inlineText, lineText } from '@/mcp-server/tools/render-text.js';
 import { resolveDateRange, yearBound } from '@/services/loc-api/date-range.js';
 import { getLocApiService, LOC_MAX_PAGE_SIZE } from '@/services/loc-api/loc-api-service.js';
 import { subjectFacetTerms } from '@/services/loc-api/subject-terms.js';
+import { limitExceeded, pageLimitFor } from '@/services/page-limit.js';
 
 /** `note`, when given, closes the description: what this facet's values mean beyond the filter. */
 const facetList = (kind: string, note?: string) =>
@@ -27,10 +28,12 @@ const facetList = (kind: string, note?: string) =>
       `LOC's top ${kind} terms across every item matching this search (up to 10), most frequent first. Pass a value as the ${kind} filter to narrow the search. Present only when include_facets is true; empty when LOC reports none.${note ? ` ${note}` : ''}`,
     );
 
-export const locSearchItems = tool('libofcongress_search_items', {
+const TOOL_NAME = 'libofcongress_search_items';
+
+export const locSearchItems = tool(TOOL_NAME, {
   title: 'Search LOC Items',
   description:
-    'Search the Library of Congress digital collections by keyword. Optionally filter by material format (photos, maps, newspapers, audio, etc.), date range, subject heading, geographic location, or contributor (a creator, photographer, author, or other credited name), or scope the search to a single curated collection with collection_slug. Returns item summaries with titles, dates, descriptions, LOC IDs, format tags, and the contributors LOC credits. Each result carries is_item: pass the id of a result where is_item is true to libofcongress_get_item for full metadata. Non-item resources include collections, exhibit and research-guide pages, newspaper pages, catalog.loc.gov records, and hdl.loc.gov finding aids. When page_url is present, pass it to libofcongress_get_newspaper_page, optionally using the search query as match; its item_id identifies the issue. A link_notice warns that a retired catalog URL no longer opens its record; otherwise follow a non-item url. Use libofcongress_search_subjects to find an LCSH heading for the subject filter. To discover the subject, location, and contributor values the filters accept for a search, set include_facets to get its top subject_facets, location_facets, and contributor_facets.',
+    'Search the Library of Congress digital collections by keyword. Optionally filter by material format (photos, maps, newspapers, audio, etc.), date range, subject heading, geographic location, or contributor (a creator, photographer, author, or other credited name), or scope the search to a single curated collection with collection_slug. Returns item summaries with titles, dates, descriptions, LOC IDs, format tags, and the contributors LOC credits. Each result carries is_item: pass the id of a result where is_item is true to libofcongress_get_item for full metadata. Non-item resources include collections, exhibit and research-guide pages, newspaper pages, catalog.loc.gov records, and hdl.loc.gov finding aids. When page_url is present, pass it to libofcongress_get_newspaper_page, optionally using the search query as match; its item_id identifies the issue. A link_notice warns that a retired catalog URL no longer opens its record; otherwise follow a non-item url. Use libofcongress_search_subjects to find an LCSH heading for the subject filter. Set include_facets for subject_facets, location_facets, contributor_facets, format_facets, and date_facets. Format and date are separate distributions. Counts can overlap.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   inputAliases: { q: 'query', keyword: 'query', keywords: 'query' },
   input: z.object({
@@ -87,13 +90,13 @@ export const locSearchItems = tool('libofcongress_search_items', {
       .boolean()
       .default(false)
       .describe(
-        "Also return subject_facets, location_facets, and contributor_facets: LOC's top subject, location, and contributor terms across every match, with counts — the values the subject, location, and contributor filters accept. Default false: facets add time to each search, so request them when you need filter values to narrow by.",
+        "Return LOC's top filter terms in subject_facets, location_facets, and contributor_facets, plus separate format_facets and date_facets across all matches. Counts can overlap and sum to more than the total. Default false because facets add time to the search.",
       ),
     collection_slug: z
       .string()
       .optional()
       .describe(
-        'Scope the search to one curated collection. Pass a slug exactly as returned by libofcongress_browse_collections to libofcongress_search_items.collection_slug (e.g., "aaron-copland") — slugs are not derivable from the collection title. Combine with format to filter material type; use query "*" to browse every matching record. Omit to search all of LOC.',
+        'Scope the search to one curated collection. Copy the slug from libofcongress_browse_collections (e.g., "aaron-copland"). You cannot infer it from the collection title. The values "." and ".." are invalid. Combine with format to filter material type. Use query "*" to browse every matching record. Omit to search all of LOC.',
       ),
     limit: z
       .number()
@@ -101,7 +104,7 @@ export const locSearchItems = tool('libofcongress_search_items', {
       .min(1)
       .default(25)
       .describe(
-        `Results per page. Default 25. Larger requests use at most ${LOC_MAX_PAGE_SIZE} results per page. Page numbers follow the served page size.`,
+        `Results per page. Default 25. Per-call cap: ${LOC_MAX_PAGE_SIZE} results. Page numbers follow the served page size. Larger requests are capped by default or rejected in strict mode.`,
       ),
     page: z
       .number()
@@ -125,7 +128,7 @@ export const locSearchItems = tool('libofcongress_search_items', {
               .string()
               .optional()
               .describe(
-                'Publication or creation date as LOC catalogs it: free text, a year, a year and month, or a full date (e.g., "c1915 Feb. 19.", "1912", "1863-11", "1863-11-20"). Absent when LOC records only a coded value ("uuuu", "||||") or none.',
+                'Publication or creation date as LOC catalogs it, including free text ("c1915 Feb. 19."), a year ("1912"), year and month ("1863-11"), full date ("1863-11-20"), or range ("1860/1942", "1913-06-19/1913-06"). Absent when LOC records only a coded value ("uuuu", "||||") or none.',
               ),
             description: z.string().optional().describe('Brief description or summary.'),
             format: z
@@ -182,6 +185,46 @@ export const locSearchItems = tool('libofcongress_search_items', {
       'contributor',
       'On newspaper pages the contributor is the institution that digitized the page, so institutions can appear here beside creators.',
     ),
+    format_facets: z
+      .array(
+        z
+          .object({
+            value: z.string().describe("LOC's original format value."),
+            count: z.number().describe('Matching items with this format.'),
+            format: z
+              .string()
+              .optional()
+              .describe('Value to pass as format, absent when no filter matches.'),
+          })
+          .describe('One original format.'),
+      )
+      .optional()
+      .describe(
+        'Original formats in LOC order when include_facets is true. Empty when LOC reports none.',
+      ),
+    date_facets: z
+      .array(
+        z
+          .object({
+            label: z.string().describe("LOC's date band title."),
+            count: z.number().describe('Matching items in this band. Counts can overlap.'),
+            date_start: z
+              .number()
+              .int()
+              .optional()
+              .describe('Inclusive first year from the LOC filter link.'),
+            date_end: z
+              .number()
+              .int()
+              .optional()
+              .describe('Inclusive last year from the LOC filter link.'),
+          })
+          .describe('One date band. Only whole-year links supply year filters.'),
+      )
+      .optional()
+      .describe(
+        'Date bands in LOC order when include_facets is true. Empty when LOC reports none.',
+      ),
   }),
 
   // Agent-facing success-path context — query echo, result count, and empty-result
@@ -213,7 +256,7 @@ export const locSearchItems = tool('libofcongress_search_items', {
       .number()
       .optional()
       .describe(
-        'The page size actually served when limit exceeded the per-call cap of 100. Absent when limit was within the cap.',
+        `The page size actually served when limit exceeded the per-call cap of ${LOC_MAX_PAGE_SIZE}. Absent when limit was within the cap.`,
       ),
     notice: z
       .string()
@@ -231,6 +274,7 @@ export const locSearchItems = tool('libofcongress_search_items', {
   },
 
   errors: [
+    limitExceeded,
     {
       reason: 'invalid_date_range',
       code: JsonRpcErrorCode.ValidationError,
@@ -256,6 +300,13 @@ export const locSearchItems = tool('libofcongress_search_items', {
       when: 'The Library of Congress refused the search as too long (HTTP 414), which an over-long query causes.',
       recovery:
         'Shorten the query to its most distinctive words, then search again. Resending the same query fails the same way.',
+    },
+    {
+      reason: 'invalid_collection_slug',
+      code: JsonRpcErrorCode.ValidationError,
+      retryable: false,
+      when: 'collection_slug is "." or ".." after trimming.',
+      recovery: 'Copy a slug from libofcongress_browse_collections into collection_slug.',
     },
     {
       reason: 'collection_not_found',
@@ -301,11 +352,16 @@ export const locSearchItems = tool('libofcongress_search_items', {
     // Empty string is what form-based clients send for an untouched optional field — treat it
     // as absent, matching subject/location.
     const collectionSlug = input.collection_slug?.trim() || undefined;
+    if (collectionSlug === '.' || collectionSlug === '..') {
+      throw ctx.fail('invalid_collection_slug', 'collection_slug cannot be "." or "..".', {
+        field: 'collection_slug',
+      });
+    }
     const subjectTerms = input.subject?.trim() ? subjectFacetTerms(input.subject) : undefined;
     const location = input.location?.trim() || undefined;
     const contributor = input.contributor?.trim() || undefined;
 
-    ctx.log.info('libofcongress_search_items', {
+    ctx.log.info(TOOL_NAME, {
       query: input.query,
       format: input.format,
       collectionSlug,
@@ -318,8 +374,7 @@ export const locSearchItems = tool('libofcongress_search_items', {
     );
     if (!range.ok) throw ctx.fail('invalid_date_range', range.message, range.data);
 
-    // A limit past the per-call cap is a workload request, not an error: serve one capped page.
-    const effectiveLimit = Math.min(input.limit, LOC_MAX_PAGE_SIZE);
+    const effectiveLimit = pageLimitFor(ctx, TOOL_NAME, input.limit, LOC_MAX_PAGE_SIZE);
     const svc = getLocApiService();
     let result: Awaited<ReturnType<typeof svc.search>>;
     try {
@@ -379,6 +434,8 @@ export const locSearchItems = tool('libofcongress_search_items', {
       subject_facets: result.facets.subject,
       location_facets: result.facets.location,
       contributor_facets: result.facets.contributor,
+      format_facets: result.facets.format,
+      date_facets: result.facets.date,
     };
     const addNotice = noticeWriter(ctx);
 
@@ -477,6 +534,21 @@ export const locSearchItems = tool('libofcongress_search_items', {
         lines.push(
           `**${label}:** ${values.map((f) => `${inlineText(f.value)} (${f.count})`).join('; ')}`,
         );
+    }
+    if (result.format_facets?.length) {
+      const formats = result.format_facets.map(
+        ({ value, count, format }) =>
+          `${inlineText(value)} (${count}${format ? `, format=${format}` : ''})`,
+      );
+      lines.push(`**Formats:** ${formats.join('; ')}`);
+    }
+    if (result.date_facets?.length) {
+      const dates = result.date_facets.map(({ label, count, date_start, date_end }) => {
+        const bounds =
+          date_start === undefined ? '' : `, date_start=${date_start}, date_end=${date_end}`;
+        return `${inlineText(label)} (${count}${bounds})`;
+      });
+      lines.push(`**Dates:** ${dates.join('; ')}`);
     }
     // Catalog text goes through inlineText; IDs and URLs render as sent.
     for (const item of result.items) {

@@ -43,7 +43,7 @@ export type RawLocSearchResult = {
   /**
    * Per-result detail block (e.g. `total`, `digitized`); shape varies by endpoint. On item search
    * rows, `date` is the date as cataloged ("c1915 Feb. 19.") where the top-level `date` can be a
-   * padded sort key ("1915-01-01"); a compact sort number that names the date at its own precision
+   * padded sort key ("1915-01-01"); a compact range ("18600000/19420000") or sort number
    * ("18631100", "18630000") where the top-level `date` is padded to a day ("1863-11-01",
    * "1863-01-01"); or a MARC placeholder ("185u", "uuuu") where the top-level `date` is the
    * readable one ("185?") or absent.
@@ -85,7 +85,7 @@ export type RawLocPagination = {
  */
 export type RawLocFacet = {
   type?: string;
-  filters?: Array<{ value?: string; count?: number }>;
+  filters?: Array<{ value?: string; count?: number; title?: string; on?: string | null }>;
 };
 
 /** Raw LOC search API response envelope */
@@ -121,7 +121,8 @@ export type RawLocItemResponse = {
     created_published_date?: string;
     /**
      * The catalog record's own block. Its `date` is LOC's compact sort number ("18631100",
-     * "19660000") on manuscripts, scores, recordings, and films, cataloged text or a plain year
+     * "19660000") or range ("18600000/19420000") on manuscripts, scores, recordings, and films,
+     * cataloged text or a plain year
      * ("1936 Apr.", "1894") elsewhere, and the same coded value as `date` where that is coded
      * ("||||"). Only a string `date` is read.
      */
@@ -159,7 +160,7 @@ export type RawLocItemResponse = {
     url?: string;
     other_title?: string[];
     number_former_id?: string[];
-    /** Scalar on some records, array on others — normalize with extractFirstString. */
+    /** A shelf mark or an ordered list, which may include separate series and box entries. */
     call_number?: string | string[];
     type?: string[];
     format?: string[];
@@ -299,11 +300,13 @@ export type LocItemSummary = {
 /** One facet value of a search, with the number of matching items that carry it. */
 export type LocFacetValue = { value: string; count: number };
 
-/** The subject, location, and contributor facets of a search, each LOC's top values. */
+/** LOC's top search terms and separate, potentially overlapping format and date counts. */
 export type LocSearchFacets = {
   subject: LocFacetValue[];
   location: LocFacetValue[];
   contributor: LocFacetValue[];
+  format: Array<LocFacetValue & { format?: string }>;
+  date: Array<{ label: string; count: number; date_start?: number; date_end?: number }>;
 };
 
 /** Normalized pagination info */

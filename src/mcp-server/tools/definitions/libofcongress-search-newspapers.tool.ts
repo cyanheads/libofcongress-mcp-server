@@ -14,6 +14,7 @@ import {
   resolveDateRange,
 } from '@/services/loc-api/date-range.js';
 import { getLocApiService, LOC_MAX_PAGE_SIZE } from '@/services/loc-api/loc-api-service.js';
+import { limitExceeded, pageLimitFor } from '@/services/page-limit.js';
 
 /** One date-range bound: a year, a date string, or blank (unset) as form-based clients send it. */
 const dateBoundInput = z.union([
@@ -44,10 +45,12 @@ const facetList = (filter: string, noun: string) =>
       `LOC's top ${noun}s across every page matching this search (up to 10), most frequent first. Pass a value unchanged as the ${filter} filter to narrow the search; a count is LOC's tally and can differ from the total that filtered search reports. Present only when include_facets is true; empty when LOC lists none.`,
     );
 
-export const locSearchNewspapers = tool('libofcongress_search_newspapers', {
+const TOOL_NAME = 'libofcongress_search_newspapers';
+
+export const locSearchNewspapers = tool(TOOL_NAME, {
   title: 'Search Historical Newspapers',
   description:
-    "Search historical newspaper pages in the Chronicling America corpus. Returns matching pages with the opening of each page's OCR text (~500 characters), publication title, date, the states LOC indexes the title under, the page's languages, and the page URL needed for libofcongress_get_newspaper_page. Filters by keyword, date range, indexed state/province, newspaper title, and language. The excerpt is the page's first lines, not the text around the match: to read where the query occurs, call libofcongress_get_newspaper_page with the returned url field and this query as its match, which returns the passages around each occurrence; omit match for the full page text. OCR quality varies: 19th-century and degraded materials may contain fragmented or garbled text. To discover the newspaper_title, state, and language values the filters accept for a search, set include_facets to get its top newspaper_title_facets, state_facets, and language_facets.",
+    "Search historical newspaper pages in the Chronicling America corpus. Returns matching pages with the opening of each page's OCR text (~500 characters), publication title, date, the states LOC indexes the title under, the page's languages, and the page URL needed for libofcongress_get_newspaper_page. Filters by keyword, date range, indexed state/province, newspaper title, and language. The excerpt is the page's first lines, not the text around the match: to read where the query occurs, call libofcongress_get_newspaper_page with the returned url field and this query as its match. Pass next_match_offset as match_offset to continue through passages. Omit match for the full page text. OCR quality varies: 19th-century and degraded materials may contain fragmented or garbled text. To discover the newspaper_title, state, and language values the filters accept for a search, set include_facets to get its top newspaper_title_facets, state_facets, and language_facets.",
   annotations: { readOnlyHint: true, openWorldHint: true },
   inputAliases: {
     q: 'query',
@@ -110,7 +113,7 @@ export const locSearchNewspapers = tool('libofcongress_search_newspapers', {
       .min(1)
       .default(25)
       .describe(
-        `Results per page. Default 25. Larger requests use at most ${LOC_MAX_PAGE_SIZE} results per page. Page numbers follow the served page size.`,
+        `Results per page. Default 25. Per-call cap: ${LOC_MAX_PAGE_SIZE} results. Page numbers follow the served page size. Larger requests are capped by default or rejected in strict mode.`,
       ),
     page: z
       .number()
@@ -193,7 +196,7 @@ export const locSearchNewspapers = tool('libofcongress_search_newspapers', {
       .number()
       .optional()
       .describe(
-        'The page size actually served when limit exceeded the per-call cap of 100. Absent when limit was within the cap.',
+        `The page size actually served when limit exceeded the per-call cap of ${LOC_MAX_PAGE_SIZE}. Absent when limit was within the cap.`,
       ),
     notice: z
       .string()
@@ -206,6 +209,7 @@ export const locSearchNewspapers = tool('libofcongress_search_newspapers', {
   enrichmentTrailer: { notice: { render: renderNotice } },
 
   errors: [
+    limitExceeded,
     {
       reason: 'invalid_date',
       code: JsonRpcErrorCode.ValidationError,
@@ -274,7 +278,7 @@ export const locSearchNewspapers = tool('libofcongress_search_newspapers', {
   ],
 
   async handler(input, ctx) {
-    ctx.log.info('libofcongress_search_newspapers', {
+    ctx.log.info(TOOL_NAME, {
       query: input.query,
       state: input.state,
       page: input.page,
@@ -299,8 +303,7 @@ export const locSearchNewspapers = tool('libofcongress_search_newspapers', {
     if (!range.ok) throw ctx.fail('invalid_date_range', range.message, range.data);
     const language = input.language?.trim() || undefined;
 
-    // A limit past the per-call cap is a workload request, not an error: serve one capped page.
-    const effectiveLimit = Math.min(input.limit, LOC_MAX_PAGE_SIZE);
+    const effectiveLimit = pageLimitFor(ctx, TOOL_NAME, input.limit, LOC_MAX_PAGE_SIZE);
     const svc = getLocApiService();
     let result: Awaited<ReturnType<typeof svc.searchNewspapers>>;
     try {

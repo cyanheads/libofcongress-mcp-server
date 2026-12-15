@@ -425,42 +425,42 @@ describe('locBrowseCollections', () => {
     expect(locBrowseCollections.input.parse({ limit: 1001 }).limit).toBe(1001);
   });
 
-  it.each([600, 5000])(
-    'serves limit %i as a 100-collection page and discloses the clamp on both surfaces',
+  it.each([1600, 5000])(
+    'serves limit %i as a 1000-collection page and discloses the clamp on both surfaces',
     async (limit) => {
       const fetchSpy = mockFetch(
-        makeCollectionsResponse({ pagination: { of: 583, total: 6, perpage: 100 } }),
+        makeCollectionsResponse({ pagination: { of: 5583, total: 6, perpage: 1000 } }),
       );
       vi.stubGlobal('fetch', fetchSpy);
 
       const result = await runToolContract(locBrowseCollections, { limit });
 
-      expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('100');
+      expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('1000');
       const sc = structured(result);
       expect(sc).toMatchObject({
-        total: 583,
+        total: 5583,
         page: 1,
         pages: 6,
         has_next: true,
-        effectiveLimit: 100,
+        effectiveLimit: 1000,
       });
       expect(sc.notice).toBe(
-        `Requested limit ${limit} exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages. Request page 2 with limit 100 for the next results.`,
+        `Requested limit ${limit} exceeds the per-call cap of 1000; this page holds up to 1000 results, and page numbers count 1000-result pages. Request page 2 with limit 1000 for the next results.`,
       );
       expect(contentText(result)).toContain(String(sc.notice));
-      expect(contentText(result)).toContain('**effectiveLimit:** 100');
+      expect(contentText(result)).toContain('**effectiveLimit:** 1000');
     },
   );
 
   it('combines the clamp notice with the out-of-range notice', async () => {
     vi.stubGlobal('fetch', mockFetch(JSON.stringify({ exception: 'not found' }), 404));
 
-    const sc = structured(await runToolContract(locBrowseCollections, { limit: 600, page: 7 }));
+    const sc = structured(await runToolContract(locBrowseCollections, { limit: 1600, page: 7 }));
 
-    expect(sc).toMatchObject({ collections: [], pages: 0, has_next: false, effectiveLimit: 100 });
+    expect(sc).toMatchObject({ collections: [], pages: 0, has_next: false, effectiveLimit: 1000 });
     const notice = String(sc.notice);
     expect(notice).toMatch(
-      /^Requested limit 600 exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages\. Page 7 is out of range/,
+      /^Requested limit 1600 exceeds the per-call cap of 1000; this page holds up to 1000 results, and page numbers count 1000-result pages\. Page 7 is out of range/,
     );
   });
 

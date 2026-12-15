@@ -44,6 +44,11 @@ for (const definition of [...searches, locGetItem, locGetNewspaperPage]) {
 
     if (definition === locGetNewspaperPage) return;
     const key = definition === locGetItem ? 'page_limit' : 'limit';
+    it('keeps the default window when the count is omitted', () => {
+      expect(definition.input.parse(canonical)).toMatchObject({
+        [key]: definition === locGetItem ? 50 : definition === locSearchSubjects ? 10 : 25,
+      });
+    });
     it('allows requests through the safe integer limit', () => {
       const schema = z.toJSONSchema(definition.input, { io: 'input' });
       expect(schema.properties?.[key]).toMatchObject({ maximum: Number.MAX_SAFE_INTEGER });

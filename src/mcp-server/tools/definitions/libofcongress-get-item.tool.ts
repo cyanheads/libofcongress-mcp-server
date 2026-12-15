@@ -14,8 +14,12 @@ import {
   ITEM_PAGE_LIMIT_MAX,
 } from '@/services/loc-api/loc-api-service.js';
 import { normalizeItemId } from '@/services/loc-api/loc-urls.js';
+import { matchTerms } from '@/services/loc-api/page-text-match.js';
+import { limitExceeded, pageLimitFor } from '@/services/page-limit.js';
 
-export const locGetItem = tool('libofcongress_get_item', {
+const TOOL_NAME = 'libofcongress_get_item';
+
+export const locGetItem = tool(TOOL_NAME, {
   title: 'Get LOC Item',
   description:
     "Retrieve the full metadata record for a specific LOC digital item. Returns the imprint (place, publisher, and date of publication), contributors as cataloged and the contributor terms the search contributor filter accepts, LCSH subject headings and the subject terms the search subject filter accepts, summary, languages, locations, rights information, physical description, call number, original and online formats, access restrictions, former catalog IDs, notes, and related items, plus the item's digital resources (each with its page count, representative image, PDF, audio or video file, and download restriction; a recording, tape side, or film reel LOC sends with only its media file has no url and no pages) and a window of its pages. Use match to search all volumes with page-indexed OCR, independently of the page window. Check notice for gaps in coverage. Each page has a page_url and has_text; pass a page_url with has_text true to libofcongress_get_newspaper_page to read that page's text (newspaper, book, and manuscript pages alike). A resource with has_transcription true holds one transcription of its whole document: pass any of its page_urls, even with has_text false, to read it. A long item lists 50 pages per call: continue with page_offset set to next_page_offset. Set include_files for each listed page's downloadable files (TIFF, JP2, JPEG sizes, text). Use after libofcongress_search_items on a result whose is_item is true. Pass the result id — a simple ID, an LCCN, or a slash-separated newspaper path — or a loc.gov item link (`https://www.loc.gov/item/<id>/`) or LCCN permalink (`https://lccn.loc.gov/<lccn>`), which is read as its id. Non-item results (is_item: false) — collections, exhibits, guides, newspaper pages, catalog.loc.gov records, hdl.loc.gov finding aids — have no item record and cannot be retrieved here.",
@@ -33,7 +37,7 @@ export const locGetItem = tool('libofcongress_get_item', {
       .max(200)
       .optional()
       .describe(
-        'Search every resource with page-indexed text, usually a digitized book. Enter case-insensitive literal words or double-quoted phrases, e.g. "civil war" gettysburg. Any term matches. Whitespace and line breaks count as one space. OCR can differ from individual page text. Blank is ignored.',
+        'Search every resource with page-indexed text, usually a digitized book. Enter case-insensitive literal words or double-quoted phrases, e.g. "civil war" gettysburg. Any term matches. Whitespace and line breaks count as one space. OCR can differ from individual page text. Blank is ignored. A nonblank match must contain a word or a nonempty phrase.',
       ),
     match_offset: z
       .number()
@@ -57,7 +61,7 @@ export const locGetItem = tool('libofcongress_get_item', {
       .min(1)
       .default(ITEM_PAGE_LIMIT_DEFAULT)
       .describe(
-        `Pages to list. Default ${ITEM_PAGE_LIMIT_DEFAULT}. Larger requests return at most ${ITEM_PAGE_LIMIT_MAX} pages per call.`,
+        `Pages to list. Default ${ITEM_PAGE_LIMIT_DEFAULT}. Per-call cap: ${ITEM_PAGE_LIMIT_MAX} pages. Larger requests are capped by default or rejected in strict mode.`,
       ),
     include_files: z
       .boolean()
@@ -77,7 +81,7 @@ export const locGetItem = tool('libofcongress_get_item', {
       .string()
       .optional()
       .describe(
-        'Publication or creation date as LOC catalogs it: free text, a year, a year and month, or a full date (e.g., "1936 Apr.", "1909-1911.", "1894", "1863-11", "1912-04-16"). Absent when LOC records only a coded value ("uuuu", "||||") or none.',
+        'Publication or creation date as LOC catalogs it, including free text ("1936 Apr.", "1909-1911."), a year ("1894"), year and month ("1863-11"), full date ("1912-04-16"), or range ("1860/1942", "1913-06-19/1913-06"). Absent when LOC records only a coded value ("uuuu", "||||") or none.',
       ),
     imprint: z
       .string()
@@ -117,11 +121,15 @@ export const locGetItem = tool('libofcongress_get_item', {
     physical_description: z
       .string()
       .optional()
-      .describe('Physical or technical description of the original item.'),
+      .describe(
+        'Physical or technical description of the original item. Multiple entries are joined with " | " in LOC order.',
+      ),
     call_number: z
       .string()
       .optional()
-      .describe('LOC call number — the shelf location for requesting the physical original.'),
+      .describe(
+        'LOC call number for requesting the physical original. Multiple entries are joined with " | " in LOC order.',
+      ),
     languages: z.array(z.string()).describe('Languages of the item (e.g., "english").'),
     locations: z
       .array(z.string())
@@ -250,12 +258,14 @@ export const locGetItem = tool('libofcongress_get_item', {
       )
       .optional()
       .describe(
-        `Up to ${MATCH_PAGE_LIMIT} matching pages in resource and sequence order, independent of page_offset and page_limit. Empty for no matches or a past-end match_offset. Absent when no pages were searched.`,
+        `Up to ${MATCH_PAGE_LIMIT} matching pages in resource and sequence order, independent of page_offset and page_limit. Empty when no scanned matches remain at match_offset. Absent when no pages were searched. Check notice for incomplete coverage and retry advice.`,
       ),
     next_match_offset: z
       .number()
       .optional()
-      .describe('Pass as match_offset to continue when more matching pages follow.'),
+      .describe(
+        'Pass as match_offset when more scanned matches follow. A retry can uncover more pages even when absent. Recovering an earlier volume can shift offsets.',
+      ),
     related_items: z
       .array(z.string())
       .describe(
@@ -285,6 +295,14 @@ export const locGetItem = tool('libofcongress_get_item', {
   enrichmentTrailer: { notice: { render: renderNotice } },
 
   errors: [
+    limitExceeded,
+    {
+      reason: 'invalid_match',
+      code: JsonRpcErrorCode.ValidationError,
+      retryable: false,
+      when: 'A nonblank match contains no search terms.',
+      recovery: 'Supply words or a nonempty double-quoted phrase, or omit match.',
+    },
     {
       reason: 'invalid_item_id',
       code: JsonRpcErrorCode.ValidationError,
@@ -334,7 +352,7 @@ export const locGetItem = tool('libofcongress_get_item', {
   ],
 
   async handler(input, ctx) {
-    ctx.log.info('libofcongress_get_item', { item_id: input.item_id });
+    ctx.log.info(TOOL_NAME, { item_id: input.item_id });
     const itemId = normalizeItemId(input.item_id);
     if (itemId === undefined) {
       throw ctx.fail(
@@ -343,8 +361,11 @@ export const locGetItem = tool('libofcongress_get_item', {
         { field: 'item_id', received: input.item_id },
       );
     }
-    // A page_limit past the per-call cap is a workload request, not an error: serve the cap.
-    const pageLimit = Math.min(input.page_limit, ITEM_PAGE_LIMIT_MAX);
+    const pageLimit = pageLimitFor(ctx, TOOL_NAME, input.page_limit, ITEM_PAGE_LIMIT_MAX);
+    const match = input.match?.trim();
+    if (match && matchTerms(match).length === 0) {
+      throw ctx.fail('invalid_match', 'match contains no search terms.');
+    }
     const svc = getLocApiService();
     let result: Awaited<ReturnType<typeof svc.getItem>>;
     try {
@@ -352,7 +373,7 @@ export const locGetItem = tool('libofcongress_get_item', {
         pageOffset: input.page_offset,
         pageLimit,
         includeFiles: input.include_files,
-        ...(input.match && { match: input.match, matchOffset: input.match_offset }),
+        ...(match && { match, matchOffset: input.match_offset }),
       });
     } catch (err) {
       if (err instanceof McpError && err.code === JsonRpcErrorCode.NotFound) {

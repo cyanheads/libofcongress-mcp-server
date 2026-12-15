@@ -5,7 +5,7 @@
 
 import type { Context } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
-import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { serviceUnavailable, validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { getServerConfig } from '@/config/server-config.js';
 import {
@@ -142,15 +142,20 @@ export class LcLinkedDataService {
     const url = `${SUGGEST2_URL}?${qs}`;
     ctx.log.debug('LC Linked Data subject suggest', { url });
 
-    // Retry raw network faults only, inside the call's one time budget. The non-OK and HTML throws
-    // below are ServiceUnavailable, which the predicate treats as non-transient — they fail fast.
-    // Every outage shape carries the upstream_unavailable reason the tool declares.
+    // Retry only raw network faults. A rejected query or an HTTP outage fails immediately.
     const data = await retryWithinBudget(
       async ({ signal }) => {
         const response = await fetch(url, {
           headers: { 'User-Agent': this.userAgent, Accept: 'application/json' },
           signal,
         });
+        if (response.status === 400) {
+          throw validationError('LC Linked Data rejected the subject query.', {
+            reason: 'invalid_query',
+            field: 'query',
+            status: response.status,
+          });
+        }
         if (!response.ok) {
           // The request `url` carries the caller's query in its string — withhold it from error
           // data (it stays in the debug log above), matching the loc-api service's no-internal-URL

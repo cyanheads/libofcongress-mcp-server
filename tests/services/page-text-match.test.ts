@@ -251,6 +251,68 @@ describe('matchPageText passage selection when occurrences need more than 10 pas
     return found;
   };
 
+  it('keeps the exact rare-term preview when fewer than ten passages fit', () => {
+    const text = NEWSPAPER_PAGE_12_EXCERPT;
+    const preview = matchPageText(text, 'the titanic iceberg');
+    expect(spansOf(text, preview.passages)).toEqual([
+      [0, 1072],
+      [1072, 2220],
+      [2220, 3284],
+      [3284, 3964],
+      [7577, 8763],
+      [9635, 10238],
+      [11362, 12319],
+      [19162, 19769],
+    ]);
+  });
+
+  it('appends remaining source spans after a short preview, independently of window size', () => {
+    const text = NEWSPAPER_PAGE_12_EXCERPT;
+    const query = 'the titanic iceberg';
+    const preview = matchPageText(text, query).passages;
+    const all = matchPageText(text, query, { offset: 0, limit: 100 });
+    expect(all.cut).toBe(false);
+    expect(all.passages.length).toBeGreaterThan(10);
+    expect(all.passages.slice(0, 8)).toEqual(preview);
+    const ordered = all.passages
+      .map((p) => [text.indexOf(p), text.indexOf(p) + p.length] as const)
+      .sort(([a], [b]) => a - b);
+    let end = 0;
+    for (const [a, b] of ordered) {
+      expect(a).toBeGreaterThanOrEqual(end);
+      expect(b - a).toBeGreaterThan(0);
+      expect(b - a).toBeLessThanOrEqual(1200);
+      end = b;
+    }
+    // The preview ends at 12319, inside "the" at 12318. Its suffix starts the next span.
+    expect(ordered).toContainEqual([12319, 13359]);
+    for (const word of ['the', 'titanic']) {
+      for (const at of offsetsOf(text, word)) {
+        for (let i = at; i < at + word.length; i++) {
+          expect(ordered.some(([a, b]) => a <= i && i < b)).toBe(true);
+        }
+      }
+    }
+    expect(matchPageText(text, query, { offset: 7, limit: 3 }).passages).toEqual(
+      all.passages.slice(7, 10),
+    );
+  });
+
+  it('retains repeated text from distinct positions and clips long phrases only once', () => {
+    const text = `a${' '.repeat(3000)}b`.repeat(15);
+    const all = matchPageText(text, '"a b"', { offset: 0, limit: 25 });
+    expect(all.matchCount).toBe(15);
+    expect(all.passages).toEqual(Array(15).fill(`a${' '.repeat(1199)}`));
+  });
+
+  it('walks dense overlapping terms without duplicating source text', () => {
+    const text = 'titanic '.repeat(7000);
+    const all = matchPageText(text, 'titan tanic an', { offset: 0, limit: 100 });
+    expect(all.matchCount).toBe(21000);
+    expect(all.passages.join('') === text).toBe(true);
+    expect(all.passages.every((p) => p.length > 0 && p.length <= 1200)).toBe(true);
+  });
+
   it.each([
     ['sinking of the titanic', 9],
     ['the titanic iceberg', 8],
@@ -379,6 +441,24 @@ describe('matchPageText scan time', () => {
   const manyTerms = Array.from({ length: 66 }, (_, i) =>
     String.fromCharCode(97 + (i % 26), 97 + Math.floor(i / 26)),
   ).join(' ');
+
+  it.each([
+    ['overlapping terms', 'abab aba ab', 'ab'],
+    ['line breaks throughout', '"a a"', 'a  \r\n'],
+    ['a final line break', 'a', 'a'],
+    ['many terms', manyTerms, manyTerms],
+  ] as const)(
+    'pages the whole text in linear time with %s',
+    { timeout: 0 },
+    (_name, match, unit) => {
+      const { largeMs, ratio } = cpuScaling(
+        (text) => matchPageText(text, match, { offset: 0, limit: Number.MAX_SAFE_INTEGER }),
+        (n) => `${repeatTo(unit, n - 2)}\ny`,
+      );
+      expect(ratio).toBeLessThan(256);
+      expect(largeMs).toBeLessThan(250);
+    },
+  );
 
   it.each<[string, string, (n: number) => string]>([
     ['every character an occurrence', 'a', (n) => 'a'.repeat(n)],

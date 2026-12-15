@@ -33,6 +33,7 @@ import {
   newspaperIssueId,
   normalizeItemId,
   normalizePageUrl,
+  pageSequence,
 } from './loc-urls.js';
 import { locationStateName } from './state-names.js';
 import { teiReadingText } from './tei-text.js';
@@ -70,11 +71,11 @@ type RequestPolicy = 'item' | 'page' | { allowStatus: number[] };
  */
 const RETRIEVAL_CEILING = 100_000;
 
-/**
- * Results per page this server requests (`c`), whatever `limit` asks for. LOC honors larger
- * pages; the cap is this server's own bound on response size.
- */
-export const LOC_MAX_PAGE_SIZE = 100;
+/** Larger catalog searches can exceed the upstream request budget. */
+export const LOC_MAX_PAGE_SIZE = 250;
+
+/** The smaller collection catalog fits in a single request at this size. */
+export const COLLECTION_PAGE_LIMIT_MAX = 1000;
 
 /** The deepest page whose items still fall within the retrieval ceiling at a given page size. */
 function maxRetrievablePage(perPage: number): number {
@@ -155,6 +156,10 @@ const FORMAT_FACET_MAP: Record<string, string> = {
   book: 'book',
   'notated-music': 'notated music',
 };
+
+const FORMAT_BY_FACET = new Map(
+  Object.entries(FORMAT_FACET_MAP).map(([format, value]) => [value, format]),
+);
 
 /**
  * Rate-limiting state: tracks when the 1-hour block expires.
@@ -241,16 +246,22 @@ function normalizeUrl(raw: string): string {
   return raw;
 }
 
+/** Only this exact shape is a compact range. Slashes also occur in catalog prose. */
+const COMPACT_RANGE = /^\d{8}\/\d{8}$/;
+
 /**
  * True for a coded catalog value LOC sends in a date field in place of a date: a MARC date with
  * `u` or `|` placeholders (`uuuu`, `185u`, `||||`), a compact sort number of seven or more digits
- * (`18950000`, `1860000`), or a MARC time-period code holding a `d`-plus-year token
+ * (`18950000`, `1860000`), a compact range, or a MARC time-period code holding a `d`-plus-year token
  * (`0w0 d1804 d1806`). A plain year (`800`, `1867`) and every cataloged form (`185?`,
  * `c1915 Feb. 19.`) are dates.
  */
 export function isCodedDate(value: string): boolean {
   return (
-    /^\d*[u|][\d|u]*$/.test(value) || /^\d{7,}$/.test(value) || /(?:^|\s)d\d{4}(?=\s|$)/.test(value)
+    /^\d*[u|][\d|u]*$/.test(value) ||
+    /^\d{7,}$/.test(value) ||
+    COMPACT_RANGE.test(value) ||
+    /(?:^|\s)d\d{4}(?=\s|$)/.test(value)
   );
 }
 
@@ -262,7 +273,7 @@ export function isCodedDate(value: string): boolean {
  * `1863-11-01`). A year can stand for a cataloged range (`19660000` for `[Between 1966 and 1968]`):
  * it is the year LOC indexes, and the range stays in the imprint.
  */
-export function compactDate(value: string): string | undefined {
+function compactBound(value: string): string | undefined {
   const match = /^(\d{4})(\d{2})(\d{2})$/.exec(value);
   if (!match) return;
   const [, year = '', month = '', day = ''] = match;
@@ -272,6 +283,14 @@ export function compactDate(value: string): string | undefined {
   return Number(month) <= 12 && Number(day) <= daysInMonth(Number(year), Number(month))
     ? `${year}-${month}-${day}`
     : undefined;
+}
+
+/** Preserve LOC's order and precision. A range with either bound invalid has no usable date. */
+export function compactDate(value: string): string | undefined {
+  if (!COMPACT_RANGE.test(value)) return compactBound(value);
+  const start = compactBound(value.slice(0, 8));
+  const end = compactBound(value.slice(9));
+  return start && end ? `${start}/${end}` : undefined;
 }
 
 /** The first of `candidates` that holds a date: decoded, non-empty, and not {@link isCodedDate}. */
@@ -334,6 +353,21 @@ function facetValues(facets: RawLocFacet[], type: string): LocFacetValue[] {
       ? [{ value: decodeText(value), count }]
       : [],
   );
+}
+
+/** Date labels can describe months or wider spans. Only LOC's filter link establishes years. */
+function dateFacets(facets: RawLocFacet[]): LocSearchFacets['date'] {
+  const filters = facets.find((facet) => facet.type === 'dates')?.filters ?? [];
+  return filters.flatMap(({ title, count, on, value }) => {
+    if (typeof title !== 'string' || typeof count !== 'number') return [];
+    // Grouping headers (YEAR, MONTH, …) name a unit instead of a timestamp and have no on link.
+    if (!on && value && /^[A-Z]+$/.test(value)) return [];
+    const dates = on && URL.parse(on, LOC_BASE)?.searchParams.getAll('dates');
+    const years = dates?.length === 1 && dates[0]?.match(/^(\d{4})(?:\/(\d{4}))?$/);
+    const band = { label: decodeText(title), count };
+    if (!years) return [band];
+    return [{ ...band, date_start: Number(years[1]), date_end: Number(years[2] ?? years[1]) }];
+  });
 }
 
 /**
@@ -406,7 +440,7 @@ function normalizePagination(
 export const ITEM_PAGE_LIMIT_DEFAULT = 50;
 
 /** Most pages one item response lists — this server's bound on response size. */
-export const ITEM_PAGE_LIMIT_MAX = 100;
+export const ITEM_PAGE_LIMIT_MAX = 1000;
 
 /** Leave time to scan completed indexes even when another read stalls through its deadline. */
 const INDEX_SCAN_RESERVE_MS = 1_000;
@@ -687,9 +721,16 @@ export class LocApiService {
     }
     if (policy === 'item' && response.status === 503) return response;
     if (!response.ok) {
+      // LOC can cut a slow search short with the same 503 it sends during an outage.
+      const search503 = typeof policy === 'object' && response.status === 503;
       throw serviceUnavailable(`LOC API returned HTTP ${response.status}`, {
         status: response.status,
         reason: UPSTREAM_UNAVAILABLE,
+        ...(search503 && {
+          recovery: {
+            hint: 'Retry once with the same search. If it fails again, narrow the query or lower the limit. If that also fails, retry in a few minutes.',
+          },
+        }),
       });
     }
     return response;
@@ -833,8 +874,8 @@ export class LocApiService {
    *
    * `subjectTerms` (from `subjectFacetTerms`, ./subject-terms.ts), `location`, and `contributor`
    * are ANDed into one `fa` value, each sent as given. With `includeFacets`, the request also asks
-   * for LOC's facet block and the response's subject, location, and contributor facets come back
-   * as LOC's top values; without it, `facets` is absent. The facet block costs LOC measurable time
+   * for LOC's facet block with subject, location, contributor, original format, and date counts.
+   * Without it, `facets` is absent. The facet block costs LOC measurable time
    * per search, so it is opt-in.
    */
   async search(
@@ -864,7 +905,7 @@ export class LocApiService {
         ? `${LOC_BASE}/${formatSlug}/`
         : `${LOC_BASE}/search/`;
 
-    // `at=facets` cannot select facet types: it returns all ten (~21 KB), of which three are read.
+    // `at=facets` returns the whole facet block. LOC cannot select individual facet types.
     const qs = new URLSearchParams({
       fo: 'json',
       q: params.query,
@@ -899,6 +940,11 @@ export class LocApiService {
           subject: facetValues(facets, 'subject'),
           location: facetValues(facets, 'location'),
           contributor: facetValues(facets, 'contributor'),
+          format: facetValues(facets, 'original-format').map((facet) => {
+            const format = FORMAT_BY_FACET.get(facet.value);
+            return format ? { ...facet, format } : facet;
+          }),
+          date: dateFacets(facets),
         },
       }),
     };
@@ -930,8 +976,8 @@ export class LocApiService {
       throw notFound(`LOC item not found: ${itemId}`, { itemId });
     }
     const title = extractFirstString(item.title) ?? 'Untitled';
-    const physDesc = extractFirstString(item.physical_description ?? item.medium);
-    const callNumber = extractFirstString(item.call_number);
+    const physDesc = extractStringArray(item.physical_description ?? item.medium).join(' | ');
+    const callNumber = extractStringArray(item.call_number).join(' | ');
 
     const { resources, pages, volumes, pageTotal } = itemPages(data.resources ?? [], window);
     const match = window.match?.trim();
@@ -1177,16 +1223,19 @@ export class LocApiService {
     const states = extractStringArray(item.location_state);
     const placeOfPublication = extractFirstString(item.place_of_publication);
     const edition = extractFirstString(item.number_edition);
-    const segmentCount = typeof res.segment_count === 'number' ? res.segment_count : undefined;
+    const segmentCount =
+      typeof res.segment_count === 'number' &&
+      Number.isSafeInteger(res.segment_count) &&
+      res.segment_count >= 0
+        ? res.segment_count
+        : undefined;
 
-    // Neither block carries the page's sequence, and a sparse item block can lack date_issued, but
-    // both are encoded in the page URL: the date is the path segment after the LCCN, the sequence
-    // is the `sp` param.
+    // A sparse item block can lack date_issued. Newspaper URLs carry the date after the LCCN.
     const urlDate = parsed.pathname.split('/').find((seg) => /^\d{4}-\d{2}-\d{2}$/.test(seg));
     const date = extractFirstString(item.date_issued) || urlDate;
     const spParam = parsed.searchParams.get('sp');
-    const sequence =
-      spParam && /^\d+$/.test(spParam) && Number(spParam) > 0 ? Number(spParam) : undefined;
+    // A bare resource opens on page one only when LOC identifies a paged resource.
+    const sequence = spParam === null ? (segmentCount ? 1 : undefined) : pageSequence(spParam);
     // item.url names the item on every page type; a book or manuscript resource path does not
     // (`mss93930.mss93930-001` belongs to `mm77093930`). Without it, a newspaper page's issue path
     // is its item ID. A url that is not an item link yields none rather than a guess. LCCN-keyed
@@ -1348,7 +1397,7 @@ export class LocApiService {
     },
     ctx: Context,
   ): Promise<{ items: LocCollection[]; pagination: LocPagination }> {
-    const limit = Math.min(params.limit ?? 25, LOC_MAX_PAGE_SIZE);
+    const limit = Math.min(params.limit ?? 25, COLLECTION_PAGE_LIMIT_MAX);
     const page = params.page ?? 1;
     const qs = new URLSearchParams({ fo: 'json', at: 'results,pagination' });
     qs.set('c', String(limit));

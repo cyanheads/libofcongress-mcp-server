@@ -206,6 +206,25 @@ describe('locItemResource', () => {
     expect(locItemResource.description).toMatch(/libofcongress_get_item with page_offset/);
   });
 
+  it('returns every shelf mark, physical description and both date bounds (#100, #101)', async () => {
+    serveByHost({
+      'www.loc.gov': {
+        item: {
+          date: '1860-01-01',
+          item: { date: '18600000/19420000' },
+          call_number: ['series: Research File, circa 1860-1942', 'mss34736, box 10'],
+          physical_description: ['1 folder', '2 prints'],
+        },
+      },
+    });
+    const record = await readItemResourceRecord('libofcongress://item/mss347360136');
+    expect(record).toMatchObject({
+      date: '1860/1942',
+      call_number: 'series: Research File, circa 1860-1942 | mss34736, box 10',
+      physical_description: '1 folder | 2 prints',
+    });
+  });
+
   it('returns the cataloged date of a Prints & Photographs record (#62)', async () => {
     vi.stubGlobal('fetch', mockFetch(JSON.stringify(PHOTO_ITEM_2017760320)));
     const ctx = createResourceContext({ uri: new URL('libofcongress://item/2017760320') });

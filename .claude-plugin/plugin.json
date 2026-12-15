@@ -20,12 +20,21 @@
     "chronicling-america",
     "newspapers"
   ],
+  "userConfig": {
+    "clamp_limits": {
+      "title": "Clamp page sizes",
+      "description": "Serve oversized requests at the per-call cap. Set false to reject them before sending a request.",
+      "type": "string",
+      "default": "true"
+    }
+  },
   "mcpServers": {
     "libofcongress-mcp-server": {
       "command": "npx",
       "args": ["-y", "@cyanheads/libofcongress-mcp-server"],
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
+        "LOC_CLAMP_LIMITS": "${user_config.clamp_limits}",
         "MCP_SESSION_MODE": "stateless"
       }
     }

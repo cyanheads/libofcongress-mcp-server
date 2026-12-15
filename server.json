@@ -36,6 +36,13 @@
           "default": "3100"
         },
         {
+          "name": "LOC_CLAMP_LIMITS",
+          "description": "Serve oversized requests at the per-call cap. Set false to reject them before sending a request.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
           "name": "MCP_LOG_LEVEL",
           "description": "Sets the minimum log level for output (e.g., 'debug', 'info', 'warn').",
           "format": "string",
@@ -80,6 +87,13 @@
           "format": "string",
           "isRequired": false,
           "default": "3100"
+        },
+        {
+          "name": "LOC_CLAMP_LIMITS",
+          "description": "Serve oversized requests at the per-call cap. Set false to reject them before sending a request.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
         },
         {
           "name": "MCP_HTTP_HOST",

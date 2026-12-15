@@ -172,7 +172,7 @@ describe('locSearchNewspapers', () => {
       const url = new URL(String(fetchSpy.mock.calls[0]![0]));
       expect(url.searchParams.get('sb')).toBe(sort === 'relevance' ? null : sort);
       expect(url.searchParams.get('fa')).toBe('location_state:oklahoma|partof_title:full title');
-      expect(url.searchParams.get('c')).toBe(limit > 100 ? '100' : String(limit));
+      expect(url.searchParams.get('c')).toBe(limit > 250 ? '250' : String(limit));
       expect(url.searchParams.get('sp')).toBe(String(page));
       if (empty) expect(structured(result).items).toEqual([]);
     },
@@ -1074,26 +1074,26 @@ describe('locSearchNewspapers', () => {
     expect(locSearchNewspapers.input.parse({ query: 'test', limit: 1001 }).limit).toBe(1001);
   });
 
-  it.each([150, 5000])(
-    'serves limit %i as a 100-result page, combining the clamp and ceiling notices on both surfaces',
+  it.each([251, 5000])(
+    'serves limit %i as a 250-result page, combining the clamp and ceiling notices on both surfaces',
     async (limit) => {
       const fetchSpy = mockFetch(
-        makeNewspaperSearchResponse({ pagination: { of: 22814055, total: 228141, perpage: 100 } }),
+        makeNewspaperSearchResponse({ pagination: { of: 22814055, total: 91257, perpage: 250 } }),
       );
       vi.stubGlobal('fetch', fetchSpy);
 
       const result = await runToolContract(locSearchNewspapers, { query: 'the', limit });
 
-      expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('100');
+      expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('250');
       const sc = structured(result);
-      expect(sc).toMatchObject({ page: 1, pages: 1000, has_next: true, effectiveLimit: 100 });
+      expect(sc).toMatchObject({ page: 1, pages: 400, has_next: true, effectiveLimit: 250 });
       const notice = String(sc.notice);
       expect(
         notice.startsWith(
-          `Requested limit ${limit} exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages. Request page 2 with limit 100 for the next results. `,
+          `Requested limit ${limit} exceeds the per-call cap of 250; this page holds up to 250 results, and page numbers count 250-result pages. Request page 2 with limit 250 for the next results. `,
         ),
       ).toBe(true);
-      expect(contentText(result)).toContain('**effectiveLimit:** 100');
+      expect(contentText(result)).toContain('**effectiveLimit:** 250');
       expect(notice).toContain('LOC pages through only the first ~100,000');
       expect(renderedContentText(result)).toContain(notice);
     },

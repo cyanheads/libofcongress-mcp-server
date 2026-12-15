@@ -23,7 +23,13 @@ import {
 } from '../fixtures/lc-subject-suggest.js';
 import { ATT_SUBJECT_SUGGEST } from '../fixtures/loc-text.js';
 import { serveByHost } from '../helpers/loc-fetch.js';
-import { contentText, contractRecovery, structured, wireError } from '../helpers/tool-result.js';
+import {
+  contentText,
+  contractRecovery,
+  renderedContentText,
+  structured,
+  wireError,
+} from '../helpers/tool-result.js';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -113,6 +119,62 @@ describe('locSearchSubjects', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it.each([
+    '*',
+    '-jazz',
+    '!Kung',
+    'C++',
+    '1984',
+    '日本',
+    '٣',
+    'World War, 1939-1945--Personal narratives',
+    'World War, 1939-1945 -- Personal narratives',
+    'World War, 1939-1945--',
+  ])('sends %s intact as a heading query', async (query) => {
+    answer(page(1, 1));
+    const result = await runToolContract(locSearchSubjects, { query: ` ${query} ` });
+    expect(result.isError).toBeFalsy();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('q')).toBe(query);
+  });
+
+  it.each(['!!!', '...', '---', '&', '@', '**', ' 、 '])(
+    'rejects a punctuation-only query %s before a wildcard lookup',
+    async (query) => {
+      answer(page(1, 513378));
+      const result = await runToolContract(locSearchSubjects, { query });
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(wireError(result)).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: {
+          reason: 'invalid_query',
+          field: 'query',
+          retryable: false,
+          recovery: { hint: expect.stringMatching(/heading or keyword.*punctuation/i) },
+        },
+      });
+      expect(contentText(result)).toContain('reason invalid_query');
+      expect(renderedContentText(result)).toContain(
+        contractRecovery(locSearchSubjects, 'invalid_query'),
+      );
+    },
+  );
+
+  it('reports a rejected heading query on both surfaces without exposing the request', async () => {
+    fetchSpy.mockResolvedValueOnce(new Response('bad syntax', { status: 400 }));
+    const result = await runToolContract(locSearchSubjects, { query: 'jazz -' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(wireError(result)).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason: 'invalid_query', field: 'query', retryable: false, status: 400 },
+    });
+    const hint = contractRecovery(locSearchSubjects, 'invalid_query');
+    expect(wireError(result).data?.recovery?.hint).toBe(hint);
+    expect(contentText(result)).toContain('reason invalid_query');
+    expect(renderedContentText(result)).toContain(hint);
+    expect(JSON.stringify(result)).not.toMatch(/jazz|id\.loc\.gov|bad syntax/);
   });
 
   it('pages one stable promoted sequence across changed limits and the initial-window boundary', async () => {

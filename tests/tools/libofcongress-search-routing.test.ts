@@ -82,6 +82,8 @@ describe('search row routing', () => {
     'https://hdl.loc.gov/loc.mss/eadmss.ms013110',
     'https://www.loc.gov/resource/rbpe.00000100/?sp=2',
     'https://www.loc.gov/resource/sn82014248/1912-04-18/ed-1/?sp=0',
+    'https://www.loc.gov/resource/sn82014248/1912-04-18/ed-1/seq-12/?sp=13',
+    'https://www.loc.gov/resource/sn82014248/1912-04-18/ed-1/?sp=12&sp=13',
     'https://www.loc.gov.evil.test/resource/sn82014248/1912-04-18/ed-1/?sp=12',
     'https://evil.test/resource/sn82014248/1912-04-18/ed-1/?sp=12',
     'https://catalog.loc.gov.evil.test/vwebv/holdingsInfo?bibId=13839143',
@@ -92,21 +94,24 @@ describe('search row routing', () => {
     expect(row).not.toHaveProperty('page_url');
     expect(row).not.toHaveProperty('link_notice');
     expect(row?.url).toBe(url);
+    expect(contentText(result)).not.toContain('**page_url:**');
   });
 
   it('retains routing when the requested limit is clamped', async () => {
     const fetch = serveByHost({
       'www.loc.gov': {
         results: [{ id: originalPage, url: originalPage, title: 'Page' }],
-        pagination: { of: 1, total: 1, perpage: 100, current: 1 },
+        pagination: { of: 1, total: 1, perpage: 250, current: 1 },
       },
     });
-    const result = await runToolContract(locSearchItems, { query: 'titanic iceberg', limit: 101 });
+    const result = await runToolContract(locSearchItems, { query: 'titanic iceberg', limit: 251 });
+    expect(structured(result).effectiveLimit).toBe(250);
+    expect(contentText(result)).toContain('**effectiveLimit:** 250');
     expect(locSearchItems.output.parse(structured(result)).items[0]?.page_url).toBe(
       'https://www.loc.gov/resource/sn82014248/1912-04-18/ed-1/?sp=12',
     );
     expect(contentText(result)).toContain('**page_url:**');
-    expect(new URL(String(fetch.mock.calls[0]?.[0])).searchParams.get('c')).toBe('100');
+    expect(new URL(String(fetch.mock.calls[0]?.[0])).searchParams.get('c')).toBe('250');
   });
 
   it.each([1, 3])('keeps an empty page %i free of fabricated row routes', async (page) => {

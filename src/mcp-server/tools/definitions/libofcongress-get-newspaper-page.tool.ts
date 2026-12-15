@@ -6,11 +6,11 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { renderNotice } from '@/mcp-server/tools/notices.js';
+import { noticeWriter, renderNotice } from '@/mcp-server/tools/notices.js';
 import { fencedText, inlineText } from '@/mcp-server/tools/render-text.js';
 import { getLocApiService } from '@/services/loc-api/loc-api-service.js';
 import { normalizePageUrl } from '@/services/loc-api/loc-urls.js';
-import { matchPageText } from '@/services/loc-api/page-text-match.js';
+import { MAX_PASSAGES, matchPageText, matchTerms } from '@/services/loc-api/page-text-match.js';
 
 /**
  * Notice wording by what the text covers. A document transcription is one file for every page, read
@@ -26,8 +26,6 @@ const NOTICES = {
     empty: "LOC's text for this page is empty; the page may be blank.",
     noMatch:
       'Nothing on this page matched the match terms. OCR misreads and words split across a line break can hide an occurrence, and libofcongress_search_newspapers matches more loosely than this literal scan; try another spelling or fewer words, or omit match to read the whole page.',
-    cut: (shown: number) =>
-      `Showing ${shown} passages, chosen around the rarest match terms first; match_count counts every occurrence on the page. Omit match to read the whole page, which holds the rest; a narrower match (a quoted phrase or a rarer word) needs fewer passages.`,
   },
   document: {
     unavailable:
@@ -37,8 +35,6 @@ const NOTICES = {
     empty: "LOC's transcription of this page's document is empty.",
     noMatch:
       "Nothing in this document's transcription matched the match terms. This is a literal scan, and a word split across a line break can hide an occurrence; try another spelling or fewer words, or omit match to read the whole transcription.",
-    cut: (shown: number) =>
-      `Showing ${shown} passages, chosen around the rarest match terms first; match_count counts every occurrence in the document. Omit match to read the whole transcription, which holds the rest; a narrower match (a quoted phrase or a rarer word) needs fewer passages.`,
   },
 } as const;
 
@@ -76,7 +72,7 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
     page_url: z
       .string()
       .describe(
-        'A LOC page URL: the url field from a libofcongress_search_newspapers result (e.g., "https://www.loc.gov/resource/sn83045462/1905-03-15/ed-1/?sp=1"), or a pages[].page_url from libofcongress_get_item for a newspaper, book, or manuscript page (e.g., "https://www.loc.gov/resource/mss93930.mss93930-001/?sp=3"). Also accepted: the same /resource/ URL over http or without "www.", a newspaper page path ending /ed-N/seq-M/, and a Chronicling America page link (`chroniclingamerica.loc.gov/lccn/<lccn>/<date>/ed-N/seq-M/`); each is read as its https://www.loc.gov/resource/…/?sp=M page. Pass the value as returned — do not construct page URLs.',
+        'A LOC page URL: the url field from a libofcongress_search_newspapers result (e.g., "https://www.loc.gov/resource/sn83045462/1905-03-15/ed-1/?sp=1"), or a pages[].page_url from libofcongress_get_item for a newspaper, book, or manuscript page (e.g., "https://www.loc.gov/resource/mal.4356500/?sp=1"). Also accepted: the same /resource/ URL over http or without "www.", a newspaper page path ending /ed-N/seq-M/, and a Chronicling America page link (`chroniclingamerica.loc.gov/lccn/<lccn>/<date>/ed-N/seq-M/`); each is read as its https://www.loc.gov/resource/…/?sp=M page. Every sp and seq-M must name the same positive page number. A bare resource opens on page 1 when LOC reports a positive page count.',
       ),
     text_offset: z
       .int()
@@ -97,14 +93,28 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
       .max(200)
       .optional()
       .describe(
-        'Return the passages around these terms instead of the whole page — pass the query you gave libofcongress_search_newspapers (e.g., titanic, or "the titanic" iceberg); the q= in a search result url is not read as match. Words separated by spaces are separate terms, any of which matches; a double-quoted span is one phrase. Each matches case-insensitively as literal text, with line breaks read as spaces; OCR misreads are not repaired. When set, ocr_text is empty, matches holds up to 10 passages of about 300 characters either side of each occurrence — when they need more, occurrences of the rarest terms come first, so a common word only fills the slots left — and match_count counts every occurrence. Omit match to read the whole text or a slice. Up to 200 characters; blank is ignored.',
+        'Find passages around any word or double-quoted phrase (e.g., "the titanic" iceberg). For newspapers, pass the query you gave libofcongress_search_newspapers. The q= in a result URL is ignored. Terms match literal substrings case-insensitively, treating whitespace runs as one space. OCR misreads are not repaired. With match, ocr_text is empty and match_count counts every occurrence. Use match_offset and match_limit to page through passages. Omit match to read the whole text or a slice. Up to 200 characters. Blank is ignored. A nonblank match must contain a word or a nonempty phrase.',
+      ),
+    match_offset: z
+      .int()
+      .nonnegative()
+      .default(0)
+      .describe(
+        'Passages to skip, starting at 0. Pass next_match_offset with the same page_url and match to continue. Ignored without match.',
+      ),
+    match_limit: z
+      .int()
+      .positive()
+      .default(MAX_PASSAGES)
+      .describe(
+        `Maximum passages to return. Defaults to ${MAX_PASSAGES}. Each continuation refetches the text, so a larger limit saves requests. Ignored without match.`,
       ),
   }),
   output: z.object({
     page_url: z
       .string()
       .describe(
-        'The LOC resource URL for this page, in the https://www.loc.gov/resource/…?sp=N form the input was read as.',
+        'The LOC resource URL for this page, with ?sp=N only when the link specified a page.',
       ),
     item_id: z
       .string()
@@ -142,7 +152,9 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
     sequence: z
       .number()
       .optional()
-      .describe('Page sequence number within the issue, volume, or folder.'),
+      .describe(
+        'Page within the issue, volume, or folder. Without a selector, 1 if LOC reports a positive page count and absent otherwise.',
+      ),
     segment_count: z
       .number()
       .optional()
@@ -187,7 +199,14 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
       .array(z.string())
       .optional()
       .describe(
-        'Present when match is set and text retrieval did not fail: passages of the page text around the occurrences of the match terms, in page order — about 300 characters either side of each occurrence, overlapping passages merged up to 1,200 characters, never overlapping, at most 10, chosen around the rarest terms first when more would be needed. Empty when nothing matched or the page has no text. Absent when retrieval failed and matches are unknown; see notice.',
+        'Non-overlapping passages with about 300 characters of context per side, merged up to 1,200 characters. The first selection prioritizes rare terms in page order, then remaining passages follow in page order. A match can span two passages. Empty when nothing matched, the page has no text or match_offset is past the end. Absent without match or when retrieval failed.',
+      ),
+    next_match_offset: z
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        'Pass this as match_offset with the same page_url and match. Present only when more passages follow.',
       ),
     match_count: z
       .number()
@@ -205,13 +224,20 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
       .string()
       .optional()
       .describe(
-        "Set when ocr_available is true but the page's text came back empty, saying why: the text service or the document's transcription file did not answer this call (retry), its answer could not be read as text (retrying will not help), or the page's text is empty — a blank page, including one LOC sends as the placeholder [NO TEXT AVAILABLE FOR THIS PAGE]. Distinguishes these from a genuinely image-only page (where ocr_available is false), which carries no notice. With match set on a page that has text, set instead when nothing matched or when some occurrences fall outside the passages returned — those are read on the whole page or transcription, by calling again without match. Absent otherwise.",
+        "Explains an unavailable text service or transcription file (retry), unreadable text (retrying will not help), or blank text, including LOC's [NO TEXT AVAILABLE FOR THIS PAGE] placeholder. Also identifies the default page for a multi-page resource, including image-only resources. With match and readable text, explains no matches, a past-end match_offset or how to continue when more passages follow.",
       ),
   },
 
   enrichmentTrailer: { notice: { render: renderNotice } },
 
   errors: [
+    {
+      reason: 'invalid_match',
+      code: JsonRpcErrorCode.ValidationError,
+      retryable: false,
+      when: 'A nonblank match contains no search terms.',
+      recovery: 'Supply words or a nonempty double-quoted phrase, or omit match.',
+    },
     {
       reason: 'mixed_text_modes',
       code: JsonRpcErrorCode.InvalidParams,
@@ -224,9 +250,9 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
       reason: 'invalid_page_url',
       code: JsonRpcErrorCode.ValidationError,
       retryable: false,
-      when: 'page_url is not one LOC page: neither a loc.gov /resource/ URL nor a Chronicling America page link ending /ed-N/seq-M/.',
+      when: 'page_url is neither a loc.gov /resource/ URL nor a Chronicling America page link ending /ed-N/seq-M/, or its page selectors are invalid or disagree.',
       recovery:
-        'Pass the url from a libofcongress_search_newspapers result or a pages[].page_url from libofcongress_get_item as returned: an https://www.loc.gov/resource/ URL. A Chronicling America link must name one page (`…/lccn/<lccn>/<date>/ed-N/seq-M/`); issue links, /ocr/ views, and file links are not pages.',
+        'Pass the url from a libofcongress_search_newspapers result or a pages[].page_url from libofcongress_get_item as returned: an https://www.loc.gov/resource/ URL. A Chronicling America link must name one page (`…/lccn/<lccn>/<date>/ed-N/seq-M/`); issue links, /ocr/ views, and file links are not pages. Use one positive page number throughout the link, including every sp and seq-M.',
     },
     {
       reason: 'page_not_found',
@@ -290,6 +316,10 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
       );
     }
 
+    if (match && matchTerms(match).length === 0) {
+      throw ctx.fail('invalid_match', 'match contains no search terms.');
+    }
+
     const svc = getLocApiService();
     let fetched: Awaited<ReturnType<typeof svc.getNewspaperPage>>;
     try {
@@ -320,9 +350,16 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
     // goes out as a notice reaching both surfaces (#31). It keys on the fetched text: under match,
     // the returned ocr_text is empty on every page.
     const { ocrMiss, ...page } = fetched;
+    const addNotice = noticeWriter(ctx);
+    if (page.segment_count !== undefined && page.segment_count > 1 && !pageUrl.includes('?')) {
+      addNotice(
+        `No page specified. Showing page 1 of ${page.segment_count}. Use ?sp=N to select another page.`,
+      );
+      if (page.item_id) addNotice('Pass item_id to libofcongress_get_item to list the pages.');
+    }
     const notices = NOTICES[page.text_scope === 'document' ? 'document' : 'page'];
     if (page.ocr_available && !page.ocr_text) {
-      ctx.enrich.notice(notices[ocrMiss ?? 'empty']);
+      addNotice(notices[ocrMiss ?? 'empty']);
     }
 
     if (ocrMiss) return page;
@@ -334,13 +371,29 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
     }
     if (!match) return page;
     // A page without text keeps only its text-state notice above; these two need text to scan.
-    const found = matchPageText(page.ocr_text, match);
+    const found = matchPageText(page.ocr_text, match, {
+      offset: input.match_offset,
+      limit: input.match_limit,
+    });
+    const next = input.match_offset + found.passages.length;
     if (page.ocr_text && found.matchCount === 0) {
-      ctx.enrich.notice(notices.noMatch);
+      addNotice(notices.noMatch);
+    } else if (found.passageTotal !== undefined) {
+      addNotice(
+        `match_offset ${input.match_offset} is past the last passage. Use a match_offset from 0 to ${found.passageTotal - 1}.`,
+      );
     } else if (found.cut) {
-      ctx.enrich.notice(notices.cut(found.passages.length));
+      addNotice(
+        `More passages follow. Pass next_match_offset (${next}) as match_offset with the same page_url and match. match_count counts every occurrence ${page.text_scope === 'document' ? 'in the document' : 'on the page'}.`,
+      );
     }
-    return { ...page, ocr_text: '', matches: found.passages, match_count: found.matchCount };
+    return {
+      ...page,
+      ocr_text: '',
+      matches: found.passages,
+      match_count: found.matchCount,
+      ...(found.cut && { next_match_offset: next }),
+    };
   },
 
   format: (result) => {
@@ -381,6 +434,8 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
     result.matches?.forEach((passage, i) => {
       lines.push('', `**Passage ${i + 1}**`, fencedText(passage));
     });
+    if (result.next_match_offset !== undefined)
+      lines.push(`**Next match offset:** ${result.next_match_offset}`);
     if (result.ocr_available && result.ocr_text) {
       lines.push('', fencedText(result.ocr_text));
     } else if (!result.ocr_available) {

@@ -331,6 +331,11 @@ const outages = [
     sends: 4,
   },
   {
+    name: 'a 502',
+    respond: async () => new Response('Bad Gateway', { status: 502 }),
+    sends: 1,
+  },
+  {
     name: 'a 503',
     respond: async () => new Response('Service Unavailable', { status: 503 }),
     sends: 1,
@@ -394,6 +399,8 @@ describe('upstream_unavailable — the upstream cannot be reached or answers wit
 
   const itemHint =
     'LOC can return 503 for a missing item or during an outage. Check the ID with libofcongress_search_items. If it is correct, retry in a few minutes.';
+  const searchHint =
+    'Retry once with the same search. If it fails again, narrow the query or lower the limit. If that also fails, retry in a few minutes.';
   const unavailable = () => new Response('Service Unavailable', { status: 503 });
 
   it('reports item_not_found on both surfaces after an item 503 then 404', async () => {
@@ -457,7 +464,17 @@ describe('upstream_unavailable — the upstream cannot be reached or answers wit
       const result = call.value!;
       const error = wireError(result);
       const item503 = definition === locGetItem && outage.name === 'a 503';
-      const hint = item503 ? itemHint : contractRecovery(definition, 'upstream_unavailable');
+      const search503 =
+        outage.name === 'a 503' &&
+        (definition === locSearchItems ||
+          definition === locSearchNewspapers ||
+          definition === locBrowseCollections);
+      const hint = item503
+        ? itemHint
+        : search503
+          ? searchHint
+          : contractRecovery(definition, 'upstream_unavailable');
+      if (search503) expect(error.data?.status).toBe(503);
       expect(error).toMatchObject({
         code: JsonRpcErrorCode.ServiceUnavailable,
         data: { reason: 'upstream_unavailable', recovery: { hint } },
@@ -613,6 +630,14 @@ describe('query_too_long — www.loc.gov refuses an over-long search with HTTP 4
 
 /** www.loc.gov soft blocks: the observed challenge, and LOC's documented HTML page on a 200. */
 const softBlocks = [
+  {
+    name: 'a cf-mitigated challenge 503',
+    respond: async () =>
+      new Response(CHALLENGE_BODY, {
+        status: 503,
+        headers: { 'Content-Type': 'text/html', 'cf-mitigated': 'challenge' },
+      }),
+  },
   {
     name: 'a cf-mitigated challenge 403',
     respond: async () =>

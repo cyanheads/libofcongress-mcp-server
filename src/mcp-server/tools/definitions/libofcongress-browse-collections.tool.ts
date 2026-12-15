@@ -7,9 +7,12 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { noticeWriter, pageSizeClampNotice, renderNotice } from '@/mcp-server/tools/notices.js';
 import { inlineText, lineText } from '@/mcp-server/tools/render-text.js';
-import { getLocApiService, LOC_MAX_PAGE_SIZE } from '@/services/loc-api/loc-api-service.js';
+import { COLLECTION_PAGE_LIMIT_MAX, getLocApiService } from '@/services/loc-api/loc-api-service.js';
+import { limitExceeded, pageLimitFor } from '@/services/page-limit.js';
 
-export const locBrowseCollections = tool('libofcongress_browse_collections', {
+const TOOL_NAME = 'libofcongress_browse_collections';
+
+export const locBrowseCollections = tool(TOOL_NAME, {
   title: 'Browse LOC Collections',
   description:
     'List and browse Library of Congress curated digital collections. Returns collection names, descriptions, item counts, slugs, and URLs. Optionally filter by keyword. Collections are curated subsets of the digital holdings with specific focuses (e.g., "Civil War Glass Negatives", "Baseball Cards", "WPA Posters"). Pass a returned slug to libofcongress_search_items.collection_slug to search within it; use query "*" to browse matching records, optionally with format, date and sort filters. Use the returned URL to navigate directly to a collection on loc.gov.',
@@ -28,7 +31,7 @@ export const locBrowseCollections = tool('libofcongress_browse_collections', {
       .min(1)
       .default(25)
       .describe(
-        `Collections per page. Default 25. Larger requests use at most ${LOC_MAX_PAGE_SIZE} collections per page. Page numbers follow the served page size.`,
+        `Collections per page. Default 25. Per-call cap: ${COLLECTION_PAGE_LIMIT_MAX} collections. Page numbers follow the served page size. Larger requests are capped by default or rejected in strict mode.`,
       ),
     page: z
       .number()
@@ -83,7 +86,7 @@ export const locBrowseCollections = tool('libofcongress_browse_collections', {
       .number()
       .optional()
       .describe(
-        'The page size actually served when limit exceeded the per-call cap of 100. Absent when limit was within the cap.',
+        `The page size actually served when limit exceeded the per-call cap of ${COLLECTION_PAGE_LIMIT_MAX}. Absent when limit was within the cap.`,
       ),
     notice: z
       .string()
@@ -96,6 +99,7 @@ export const locBrowseCollections = tool('libofcongress_browse_collections', {
   enrichmentTrailer: { notice: { render: renderNotice } },
 
   errors: [
+    limitExceeded,
     {
       reason: 'query_too_long',
       code: JsonRpcErrorCode.ValidationError,
@@ -139,10 +143,9 @@ export const locBrowseCollections = tool('libofcongress_browse_collections', {
   ],
 
   async handler(input, ctx) {
-    ctx.log.info('libofcongress_browse_collections', { query: input.query, page: input.page });
+    ctx.log.info(TOOL_NAME, { query: input.query, page: input.page });
     const query = input.query?.trim();
-    // A limit past the per-call cap is a workload request, not an error: serve one capped page.
-    const effectiveLimit = Math.min(input.limit, LOC_MAX_PAGE_SIZE);
+    const effectiveLimit = pageLimitFor(ctx, TOOL_NAME, input.limit, COLLECTION_PAGE_LIMIT_MAX);
     const svc = getLocApiService();
     let result: Awaited<ReturnType<typeof svc.browseCollections>>;
     try {

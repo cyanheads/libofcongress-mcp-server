@@ -186,7 +186,7 @@ describe('locSearchItems', () => {
       expect(contentText(result)).toContain('*');
       const url = new URL(String(fetchSpy.mock.calls[0]![0]));
       expect(url.searchParams.get('sb')).toBe(sort === 'relevance' ? null : sort);
-      expect(url.searchParams.get('c')).toBe(limit > 100 ? '100' : String(limit));
+      expect(url.searchParams.get('c')).toBe(limit > 250 ? '250' : String(limit));
       expect(url.searchParams.get('sp')).toBe(String(page));
       if (empty) expect(structured(result).items).toEqual([]);
     },
@@ -413,6 +413,41 @@ describe('locSearchItems', () => {
     expect(calledUrl).toContain('/search/');
     expect(calledUrl).not.toContain('/collections/');
     expect(getEnrichment(ctx).effectiveCollectionSlug).toBeUndefined();
+  });
+
+  it.each([
+    [' a.b ', 'a.b', 'a.b'],
+    ['...', '...', '...'],
+    ['%2e', '%2e', '%252e'],
+  ])('preserves collection slug %j as one path segment', async (collection_slug, slug, segment) => {
+    const fetchSpy = mockFetch(makeSearchResponse());
+    vi.stubGlobal('fetch', fetchSpy);
+    const result = await runToolContract(locSearchItems, { query: '*', collection_slug });
+    expect(new URL(String(fetchSpy.mock.calls[0]![0])).pathname).toBe(`/collections/${segment}/`);
+    expect(structured(result).effectiveCollectionSlug).toBe(slug);
+  });
+
+  it.each([
+    { collection_slug: '.' },
+    { collection_slug: ' .. ', format: 'photo', page: 2 },
+  ] as const)('rejects a dot segment before sending a search for %j', async (args) => {
+    const fetchSpy = mockFetch(makeSearchResponse());
+    vi.stubGlobal('fetch', fetchSpy);
+    const result = await runToolContract(locSearchItems, { query: 'Pullman', ...args });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const hint = contractRecovery(locSearchItems, 'invalid_collection_slug');
+    expect(hint).toContain('libofcongress_browse_collections');
+    expect(wireError(result)).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: {
+        field: 'collection_slug',
+        reason: 'invalid_collection_slug',
+        retryable: false,
+        recovery: { hint },
+      },
+    });
+    expect(contentText(result)).toContain('collection_slug');
+    expect(contentText(result)).toContain(`Recovery: ${hint}`);
   });
 
   it('echoes the applied collection scope in enrichment', async () => {
@@ -719,11 +754,11 @@ describe('locSearchItems', () => {
     expect(locSearchItems.input.parse({ query: 'test', limit: 1001 }).limit).toBe(1001);
   });
 
-  describe('limit above the per-call cap of 100', () => {
-    /** A 100-result page as LOC answers `c=100`, with `perpage` echoing the sent page size. */
+  describe('limit above the per-call cap of 250', () => {
+    /** A 250-result page as LOC answers `c=250`, with `perpage` echoing the sent page size. */
     const fullPage = (pagination: object) =>
       makeSearchResponse({
-        results: Array.from({ length: 100 }, (_, i) => ({
+        results: Array.from({ length: 250 }, (_, i) => ({
           id: `https://www.loc.gov/item/clamp${i}/`,
           title: `Result ${i}`,
           url: `https://www.loc.gov/item/clamp${i}/`,
@@ -732,9 +767,9 @@ describe('locSearchItems', () => {
       });
 
     it.each([500, 5000])(
-      'sends c=100 for limit %i and discloses the clamp on both surfaces',
+      'sends c=250 for limit %i and discloses the clamp on both surfaces',
       async (limit) => {
-        const fetchSpy = mockFetch(fullPage({ of: 5000, perpage: 100 }));
+        const fetchSpy = mockFetch(fullPage({ of: 5000, perpage: 250 }));
         vi.stubGlobal('fetch', fetchSpy);
 
         const result = await runToolContract(locSearchItems, {
@@ -744,75 +779,75 @@ describe('locSearchItems', () => {
         });
 
         const calledUrl = new URL(fetchSpy.mock.calls[0]![0] as string);
-        expect(calledUrl.searchParams.get('c')).toBe('100');
+        expect(calledUrl.searchParams.get('c')).toBe('250');
         expect(calledUrl.searchParams.get('sp')).toBe('2');
         const sc = structured(result);
-        expect(sc).toMatchObject({ page: 2, pages: 50, has_next: true, effectiveLimit: 100 });
-        expect(sc.items).toHaveLength(100);
+        expect(sc).toMatchObject({ page: 2, pages: 20, has_next: true, effectiveLimit: 250 });
+        expect(sc.items).toHaveLength(250);
         expect(sc.notice).toBe(
-          `Requested limit ${limit} exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages. Request page 3 with limit 100 for the next results.`,
+          `Requested limit ${limit} exceeds the per-call cap of 250; this page holds up to 250 results, and page numbers count 250-result pages. Request page 3 with limit 250 for the next results.`,
         );
         expect(contentText(result)).toContain(String(sc.notice));
-        expect(contentText(result)).toContain('**effectiveLimit:** 100');
+        expect(contentText(result)).toContain('**effectiveLimit:** 250');
       },
     );
 
     it('leaves a limit at the cap unchanged — no effectiveLimit, no notice', async () => {
-      const fetchSpy = mockFetch(fullPage({ of: 5000, perpage: 100 }));
+      const fetchSpy = mockFetch(fullPage({ of: 5000, perpage: 250 }));
       vi.stubGlobal('fetch', fetchSpy);
 
       const sc = structured(
-        await runToolContract(locSearchItems, { query: 'civil war', limit: 100 }),
+        await runToolContract(locSearchItems, { query: 'civil war', limit: 250 }),
       );
 
-      expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('100');
+      expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('250');
       expect(sc).not.toHaveProperty('effectiveLimit');
       expect(sc).not.toHaveProperty('notice');
     });
 
-    it('combines the clamp notice with the retrieval-ceiling notice, and stops pages at page 1000', async () => {
-      vi.stubGlobal('fetch', mockFetch(fullPage({ of: 1779931, total: 17800, perpage: 100 })));
+    it('combines the clamp notice with the retrieval-ceiling notice, and stops pages at page 400', async () => {
+      vi.stubGlobal('fetch', mockFetch(fullPage({ of: 1779931, total: 7120, perpage: 250 })));
 
       const result = await runToolContract(locSearchItems, {
         query: 'civil rights',
         limit: 1000,
-        page: 1000,
+        page: 400,
       });
 
       const sc = structured(result);
-      expect(sc).toMatchObject({ page: 1000, pages: 1000, has_next: false, effectiveLimit: 100 });
+      expect(sc).toMatchObject({ page: 400, pages: 400, has_next: false, effectiveLimit: 250 });
       const notice = String(sc.notice);
-      expect(notice).toMatch(/^Requested limit 1000 exceeds the per-call cap of 100;/);
-      expect(notice).not.toContain('Request page 1001');
+      expect(notice).toMatch(/^Requested limit 1000 exceeds the per-call cap of 250;/);
+      expect(notice).not.toContain('Request page 401');
       expect(notice).toContain('LOC pages through only the first ~100,000');
       expect(renderedContentText(result)).toContain(notice);
     });
 
-    it('combines the clamp notice with the ceiling notice for page 1001, which LOC answers 400', async () => {
+    it('combines the clamp notice with the ceiling notice for page 401, which LOC answers 400', async () => {
       const fetchSpy = mockFetch('', 400);
       vi.stubGlobal('fetch', fetchSpy);
 
       const sc = structured(
-        await runToolContract(locSearchItems, { query: 'civil rights', limit: 250, page: 1001 }),
+        await runToolContract(locSearchItems, { query: 'civil rights', limit: 251, page: 401 }),
       );
 
-      expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('100');
-      expect(sc).toMatchObject({ items: [], pages: 0, has_next: false, effectiveLimit: 100 });
+      expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('c')).toBe('250');
+      expect(sc).toMatchObject({ items: [], pages: 0, has_next: false, effectiveLimit: 250 });
       const notice = String(sc.notice);
-      expect(notice).toContain('Requested limit 250 exceeds the per-call cap of 100');
-      expect(notice).toContain("Page 1001 is past LOC's ~100,000-item retrieval ceiling");
+      expect(notice).toContain('Requested limit 251 exceeds the per-call cap of 250');
+      expect(notice).toContain("Page 401 is past LOC's ~100,000-item retrieval ceiling");
     });
 
     it('combines the clamp notice with the empty-result notice', async () => {
       vi.stubGlobal(
         'fetch',
-        mockFetch(makeSearchResponse({ results: [], pagination: { of: 0, perpage: 100 } })),
+        mockFetch(makeSearchResponse({ results: [], pagination: { of: 0, perpage: 250 } })),
       );
 
-      const result = await runToolContract(locSearchItems, { query: 'zyzzyva', limit: 200 });
+      const result = await runToolContract(locSearchItems, { query: 'zyzzyva', limit: 300 });
 
       const notice = String(structured(result).notice);
-      expect(notice).toContain('Requested limit 200 exceeds the per-call cap of 100');
+      expect(notice).toContain('Requested limit 300 exceeds the per-call cap of 250');
       expect(notice).toContain('No items matched "zyzzyva"');
       expect(renderedContentText(result)).toContain(notice);
     });
@@ -1318,6 +1353,28 @@ describe('locSearchItems', () => {
     });
   });
 
+  it('converts compact ranges or falls back as a whole on both surfaces (#101)', async () => {
+    serveByHost({
+      'www.loc.gov': {
+        results: [
+          { date: '1860-01-01', item: { date: '18600000/19420000' } },
+          { date: 'circa 1863', item: { date: '18631300/19420000' } },
+          { item: { date: '19000101/19000229' } },
+        ],
+        pagination: { of: 3, perpage: 25, pages: 1 },
+      },
+    });
+    const result = await runToolContract(locSearchItems, { query: 'Gettysburg Address' });
+    const items = locSearchItems.output.parse(structured(result)).items;
+    expect(items.map((row) => row.date)).toEqual(['1860/1942', 'circa 1863', undefined]);
+    expect(
+      contentText(result)
+        .split('\n')
+        .filter((line) => line.startsWith('**Date:**')),
+    ).toEqual(['**Date:** 1860/1942', '**Date:** circa 1863']);
+    expect(locSearchItems.output.shape.items.element.shape.date.description).toContain('1860/1942');
+  });
+
   describe('subject headings and facets (#57)', () => {
     const POSTERS_BODY = JSON.stringify(POSTERS_PHOTOS_SEARCH);
     const facetValues = (type: string) =>
@@ -1381,6 +1438,53 @@ describe('locSearchItems', () => {
       );
     });
 
+    it('returns format and date counts with their available filters in one request', async () => {
+      const fetchSpy = mockFetch(
+        JSON.stringify({
+          results: [{ id: 'a', title: 'A' }],
+          pagination: { of: 32 },
+          facets: [
+            {
+              type: 'original-format',
+              filters: [
+                { value: 'sound recording', count: 4 },
+                { value: 'web page', count: 1 },
+              ],
+            },
+            {
+              type: 'dates',
+              filters: [
+                { title: '1900 to 1999', count: 25, on: '/search/?dates=1900/1999' },
+                { title: 'December, 1936', count: 2, on: '/search/?dates=1936-12' },
+              ],
+            },
+          ],
+        }),
+      );
+      vi.stubGlobal('fetch', fetchSpy);
+      const result = await runToolContract(locSearchItems, {
+        query: '*',
+        limit: 251,
+        include_facets: true,
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const sc = structured(result);
+      expect(sc.effectiveLimit).toBe(250);
+      expect(sc.format_facets).toEqual([
+        { value: 'sound recording', count: 4, format: 'audio' },
+        { value: 'web page', count: 1 },
+      ]);
+      expect(sc.date_facets).toEqual([
+        { label: '1900 to 1999', count: 25, date_start: 1900, date_end: 1999 },
+        { label: 'December, 1936', count: 2 },
+      ]);
+      const text = contentText(result);
+      expect(text).toContain('**Formats:** sound recording (4, format=audio); web page (1)');
+      expect(text).toContain(
+        '**Dates:** 1900 to 1999 (25, date_start=1900, date_end=1999); December, 1936 (2)',
+      );
+    });
+
     it('by default sends results and pagination only and carries no facet fields on either surface', async () => {
       // The fixture carries a facet block; with facets off it is neither requested nor read.
       const fetchSpy = mockFetch(POSTERS_BODY);
@@ -1394,6 +1498,9 @@ describe('locSearchItems', () => {
       const sc = structured(result);
       expect(sc).not.toHaveProperty('subject_facets');
       expect(sc).not.toHaveProperty('location_facets');
+      expect(sc).not.toHaveProperty('format_facets');
+      expect(sc).not.toHaveProperty('date_facets');
+      expect(contentText(result)).not.toMatch(/\*\*(Formats|Dates):/);
       expect((sc.items as unknown[]).length).toBeGreaterThan(0);
       const text = contentText(result);
       expect(text).not.toContain('Top subjects');
@@ -1413,7 +1520,7 @@ describe('locSearchItems', () => {
       expect(sc.subject_facets).toEqual(facetValues('subject'));
       expect(sc.location_facets).toEqual(facetValues('location'));
       expect(sc.subject_facets).toHaveLength(10);
-      // Only the two facet types are carried; LOC's availability facet ("true") is not.
+      // LOC's availability facet ("true") stays out of the subject list.
       expect(JSON.stringify(sc.subject_facets)).not.toContain('"true"');
       const text = contentText(result);
       expect(text).toContain('**Top subjects:** color (11849); american (7834); posters (6621)');
@@ -1430,6 +1537,8 @@ describe('locSearchItems', () => {
 
       const sc = structured(result);
       expect(sc).toMatchObject({ subject_facets: [], location_facets: [] });
+      expect(sc).toMatchObject({ format_facets: [], date_facets: [] });
+      expect(contentText(result)).not.toMatch(/\*\*(Formats|Dates):/);
       expect(contentText(result)).not.toContain('Top subjects');
     });
 
@@ -1449,6 +1558,7 @@ describe('locSearchItems', () => {
 
       const sc = structured(result);
       expect(sc).toMatchObject({ items: [], total: 0, subject_facets: [], location_facets: [] });
+      expect(sc).toMatchObject({ format_facets: [], date_facets: [] });
       const notice = String(sc.notice);
       expect(notice).toBe(
         'No items matched "posters" with format "photo" with subject terms "united states" + "history" + "civil war" in location "oklahoma". Every subject term must match; drop one, or the location, to widen the search. Also try broadening the query, widening the date range, or running libofcongress_search_subjects to find the subject heading.',
@@ -1469,6 +1579,7 @@ describe('locSearchItems', () => {
       );
 
       expect(sc).toMatchObject({ items: [], pages: 0, subject_facets: [], location_facets: [] });
+      expect(sc).toMatchObject({ format_facets: [], date_facets: [] });
       expect(String(sc.notice)).toContain('with subject terms "world war"');
     });
   });

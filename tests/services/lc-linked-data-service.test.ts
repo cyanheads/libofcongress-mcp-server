@@ -323,6 +323,23 @@ describe('LcLinkedDataService.searchSubjects', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    { leg: 'prefix fallback', first: noHits('keyword'), offset: 0 },
+    { leg: 'page suffix', first: { count: 300, hits: [] }, offset: 49 },
+  ])('reports a 400 on the $leg as invalid_query without retrying', async ({ first, offset }) => {
+    fetchSpy.mockResolvedValueOnce(json(first)).mockResolvedValueOnce(json({}, 400));
+    await expect(
+      getLcLinkedDataService().searchSubjects('jazz -', 250, createMockContext(), offset),
+    ).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason: 'invalid_query', field: 'query', status: 400 },
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const second = requestUrl(fetchSpy, 1).searchParams;
+    expect(second.get('searchtype')).toBe(offset ? 'keyword' : null);
+    expect(second.get('offset')).toBe(offset ? '251' : null);
+  });
+
   it('fails the left-anchored retry leg as upstream_unavailable when it answers 503', async () => {
     fetchSpy.mockImplementation(
       routeBySearchType(

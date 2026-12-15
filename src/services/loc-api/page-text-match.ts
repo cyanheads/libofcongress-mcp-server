@@ -13,17 +13,19 @@
 export const MATCH_CONTEXT_CHARS = 300;
 /** Longest passage: overlapping windows merge only up to this length. */
 export const MAX_PASSAGE_CHARS = 1200;
-/** Most passages one response carries. */
+/** Size of the item preview and default passage window. */
 export const MAX_PASSAGES = 10;
 
 /** The passages around a match and the count of every occurrence. */
 export interface PageTextMatch {
-  /** True when more passages followed the {@link MAX_PASSAGES} returned. */
+  /** True when more passages follow this window. */
   cut: boolean;
   /** Occurrences of every term on the page, shown or not. */
   matchCount: number;
-  /** Passages of the page text in page order, never overlapping, each at most 1,200 characters. */
+  /** Preview in page order, then remaining passages in page order. No source span repeats. */
   passages: string[];
+  /** Total when the requested window starts past the last passage. */
+  passageTotal?: number;
 }
 
 /** Text reduced for matching, with each of its characters' offset in the original text. */
@@ -131,10 +133,18 @@ interface TermHits {
  * placed. Its window merges into the last passage while that stays within
  * {@link MAX_PASSAGE_CHARS}; an occurrence already inside the last passage adds nothing; otherwise
  * it opens the next passage, which takes the gap after the last passage's final occurrence. False,
- * with `passages` unchanged, when that would be passage {@link MAX_PASSAGES} + 1.
+ * with `passages` unchanged, when the next passage would exceed the requested count.
  */
-function place(passages: Passage[], start: number, end: number, length: number): boolean {
-  const [windowStart, windowEnd] = windowOf(start, end, length);
+function place(
+  passages: Passage[],
+  start: number,
+  end: number,
+  length: number,
+  limit = MAX_PASSAGES,
+  floor = 0,
+): boolean {
+  const [left, windowEnd] = windowOf(start, end, length);
+  const windowStart = Math.max(left, floor);
   const last = passages.at(-1);
   // The passage this window overlaps, if any.
   const current = last && windowStart <= last.end ? last : undefined;
@@ -149,7 +159,7 @@ function place(passages: Passage[], start: number, end: number, length: number):
       return true;
     }
   }
-  if (passages.length === MAX_PASSAGES) return false;
+  if (passages.length === limit) return false;
   let passageStart = windowStart;
   if (current) {
     // Hand the gap after the current passage's last occurrence to the new one, unless the two
@@ -162,15 +172,9 @@ function place(passages: Passage[], start: number, end: number, length: number):
 }
 
 /**
- * The passages of the first `taken[i]` occurrences of each term, placed in page order (ties by
- * term order). `complete` is false when an occurrence would need passage 11; placing stops there.
+ * Merge the first `taken[i]` occurrences of each term in page order (ties by term order).
  */
-function layoutTaken(
-  terms: TermHits[],
-  taken: number[],
-  length: number,
-): { complete: boolean; passages: Passage[] } {
-  const passages: Passage[] = [];
+function* inPageOrder(terms: TermHits[], taken: number[]): Generator<Span> {
   const next = terms.map(() => 0);
   for (;;) {
     // The earliest unplaced occurrence across the terms, by its position in the text.
@@ -185,17 +189,46 @@ function layoutTaken(
         bestStart = start;
       }
     }
-    if (best === -1) return { complete: true, passages };
+    if (best === -1) return;
     const k = next[best] as number;
     next[best] = k + 1;
-    if (!place(passages, bestStart, (terms[best] as TermHits).ends[k] as number, length)) {
-      return { complete: false, passages };
-    }
+    yield { start: bestStart, end: (terms[best] as TermHits).ends[k] as number };
   }
 }
 
-/** The passages of `spans`, given in page order; null when they need more than 10. */
-function layoutSpans(spans: Span[], length: number): Passage[] | null {
+/**
+ * Freeze the preview. Place each unshown part of a hit in the gap between preview passages
+ * that contains it, bounding its context to the same gap. A hit can straddle either edge.
+ * Keep one extra passage so the last one requested has its final right boundary.
+ */
+function remainingPassages(
+  terms: TermHits[],
+  counts: number[],
+  length: number,
+  preview: Passage[],
+  limit: number,
+) {
+  const rest: Passage[] = [];
+  let first = 0;
+  for (const { start, end } of inPageOrder(terms, counts)) {
+    while ((preview[first]?.end ?? length) <= start) first++;
+    for (let i = first; ; i++) {
+      const floor = preview[i - 1]?.end ?? 0;
+      const ceiling = preview[i]?.start ?? length;
+      const left = Math.max(start, floor);
+      const right = Math.min(end, ceiling);
+      if (left < right) {
+        place(rest, left, right, ceiling, limit, floor);
+        if (rest.length === limit) return rest;
+      }
+      if (end <= ceiling) break;
+    }
+  }
+  return rest;
+}
+
+/** Lay out spans in page order, stopping at the first that would exceed the preview limit. */
+function layoutSpans(spans: Iterable<Span>, length: number): Passage[] | null {
   const passages: Passage[] = [];
   for (const { start, end } of spans) {
     if (!place(passages, start, end, length)) return null;
@@ -267,40 +300,54 @@ function selectByRarity(
  * reaches before it, so passages never overlap and an occurrence already shown adds none.
  * When the occurrences fit in {@link MAX_PASSAGES} passages, all are shown; otherwise the rarest
  * terms' occurrences are chosen first ({@link selectByRarity}), and `cut` says whether any
- * occurrence lies outside the passages. Passages are in page order either way; the count covers
- * every occurrence.
+ * occurrence lies outside the preview. For a requested window, append uncovered spans before
+ * slicing. The occurrence count covers the entire text either way.
  */
-export function matchPageText(text: string, match: string): PageTextMatch {
+export function matchPageText(
+  text: string,
+  match: string,
+  window?: { offset: number; limit: number },
+): PageTextMatch {
   const { folded, offsets } = fold(text);
   const terms = matchTerms(match).map((term): TermHits => {
     const starts: number[] = [];
     const ends: number[] = [];
     for (let at = folded.indexOf(term); at !== -1; at = folded.indexOf(term, at + term.length)) {
-      starts.push(offsets[at] as number);
-      ends.push((offsets[at + term.length - 1] as number) + 1);
+      const start = offsets[at] as number;
+      const end = (offsets[at + term.length - 1] as number) + 1;
+      starts.push(start);
+      // A phrase crossing a long whitespace run can itself exceed the passage bound.
+      ends.push(Math.min(end, start + MAX_PASSAGE_CHARS));
     }
     return { starts, ends };
   });
   const counts = terms.map((hit) => hit.starts.length);
   const matchCount = counts.reduce((sum, count) => sum + count, 0);
 
-  let { complete, passages } = layoutTaken(terms, counts, text.length);
-  let cut = !complete;
-  if (cut) {
+  const all = layoutSpans(inPageOrder(terms, counts), text.length);
+  let passages = all;
+  if (!passages) {
     const selection = selectByRarity(terms, text.length);
     // Laying out every taken occurrence in page order gives each its full context, but the ones
     // taken without placing can lengthen passages until the last occurrences no longer fit in 10;
     // the selection's own passages, which hold every taken occurrence, stand in then.
-    const full = layoutTaken(terms, selection.taken, text.length);
-    passages = full.complete ? full.passages : selection.passages;
-    cut = terms.some((hit) =>
-      hit.starts.some((start, k) => !covered(passages, { start, end: hit.ends[k] as number })),
-    );
+    passages = layoutSpans(inPageOrder(terms, selection.taken), text.length) ?? selection.passages;
   }
 
+  // Item previews stop at the rarity selection even when it fills fewer than ten slots.
+  const offset = window?.offset ?? 0;
+  const stop = window ? offset + window.limit : passages.length;
+  if (!all && stop >= passages.length) {
+    passages = passages.concat(
+      remainingPassages(terms, counts, text.length, passages, stop - passages.length + 1),
+    );
+  }
+  if (offset >= passages.length && passages.length) {
+    return { cut: false, matchCount, passages: [], passageTotal: passages.length };
+  }
   return {
-    cut,
+    cut: stop < passages.length,
     matchCount,
-    passages: passages.map(({ start, end }) => text.slice(start, end)),
+    passages: passages.slice(offset, stop).map(({ start, end }) => text.slice(start, end)),
   };
 }

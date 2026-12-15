@@ -23,6 +23,7 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_SESSION_MODE": "${user_config.session_mode}",
+        "LOC_CLAMP_LIMITS": "${user_config.clamp_limits}",
         "MCP_AUTH_MODE": "none",
         "NODE_ENV": "production"
       }
@@ -36,6 +37,12 @@
   "tools_generated": true,
   "prompts_generated": true,
   "user_config": {
+    "clamp_limits": {
+      "title": "Clamp page sizes",
+      "description": "Serve oversized requests at the per-call cap. Set false to reject them before sending a request.",
+      "type": "string",
+      "default": "true"
+    },
     "session_mode": {
       "title": "Session mode",
       "description": "MCP HTTP session mode: auto, stateful, or stateless.",

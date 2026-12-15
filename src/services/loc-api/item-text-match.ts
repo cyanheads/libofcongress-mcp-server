@@ -62,8 +62,8 @@ function parseIndex(body: string, count: number) {
 
 async function loadIndex(source: unknown, read: IndexRead) {
   if (source === undefined || source === null || source === '')
-    return { reason: 'LOC lists no page text index.' };
-  const invalid = { reason: 'LOC lists no usable page text index URL.' };
+    return { reason: 'LOC lists no page text index.', retryable: false };
+  const invalid = { reason: 'LOC lists no usable page text index URL.', retryable: false };
   if (typeof source !== 'string') return invalid;
   const url = URL.parse(source.startsWith('//') ? `https:${source}` : source);
   if (
@@ -76,7 +76,7 @@ async function loadIndex(source: unknown, read: IndexRead) {
     return invalid;
   const file = await read(url.href);
   return 'miss' in file
-    ? { reason: 'The index could not be read in this call. Please retry.' }
+    ? { reason: 'The index could not be read in this call. Please retry.', retryable: true }
     : file;
 }
 
@@ -95,6 +95,8 @@ export async function matchItemText({
   let total = 0;
   let occurrences = 0;
   let scanned = 0;
+  // A recovered volume can renumber every matching page after it.
+  let matchesBeforeGap: number | undefined;
   if (!volumes.length) matchNotices.push('This item has no addressable pages to search.');
   // Hold at most one batch of index bodies. Process them in catalog order, even on a slow first read.
   for (let i = 0; i < volumes.length; i += CONCURRENCY) {
@@ -108,11 +110,13 @@ export async function matchItemText({
     signal.throwIfAborted();
     for (const { url, count, pageUrl, file } of batch) {
       if ('reason' in file) {
+        if (file.retryable) matchesBeforeGap ??= total;
         matchNotices.push(`Skipped ${url} — ${file.reason}`);
         continue;
       }
       if (Date.now() >= deadlineAt) {
-        matchNotices.push(`Skipped ${url} — the call ran out of time. Please retry.`);
+        matchesBeforeGap ??= total;
+        matchNotices.push(`Skipped ${url} — the call ran out of time.`);
         continue;
       }
       const entries = parseIndex(file.body, count);
@@ -141,28 +145,39 @@ export async function matchItemText({
         });
         if (found.cut)
           matchNotices.push(
-            `Showing ${found.passages.length} passages for ${page_url}. Some occurrences are outside these passages. Try a narrower match.`,
+            `Showing ${found.passages.length} passages for ${page_url}. For more, call libofcongress_get_newspaper_page with that page_url, the same match and match_offset 0. Page text may differ from the index.`,
           );
       }
       scanned += done;
       if (done < count) {
+        if (done < entries.length) matchesBeforeGap ??= total;
         const why =
           done < entries.length
-            ? 'The call ran out of time. Please retry.'
+            ? 'The call ran out of time.'
             : 'LOC supplied text for only part of this resource.';
         matchNotices.push(`Scanned ${done} of ${count} pages of ${url}. ${why}`);
       }
     }
   }
+  const next = offset + matches.length;
+  if (matchesBeforeGap !== undefined) {
+    if (next >= total)
+      matchNotices.push(
+        `Retry with match_offset ${next} and the same match to check for more pages.`,
+      );
+    if (matchesBeforeGap < total)
+      matchNotices.push(
+        'Recovering an earlier volume can shift matching page offsets. Restart at match_offset 0 for complete coverage.',
+      );
+  }
   if (!scanned) return { matchNotices };
   if (scanned < pageTotal) matchNotices.push('Counts cover only the pages scanned.');
   if (!total)
     matchNotices.push('No matches in the scanned pages. Try another spelling or fewer words.');
-  else if (offset >= total)
+  else if (matchesBeforeGap === undefined && offset >= total)
     matchNotices.push(
       `match_offset ${offset} is past the last matching page. Use a match_offset from 0 to ${total - 1}.`,
     );
-  const next = offset + matches.length;
   return {
     match_count: occurrences,
     match_page_total: total,

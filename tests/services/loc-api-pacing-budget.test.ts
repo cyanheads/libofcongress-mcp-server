@@ -75,7 +75,11 @@ const queryOf = (url: string) => new URL(url).searchParams.get('q');
 
 /** A service paced at `requestDelayMs`, independent of the suite-wide LOC_REQUEST_DELAY_MS=0. */
 async function pacedService(requestDelayMs: number): Promise<LocApiService> {
-  const serverConfig: ServerConfig = { userAgent: 'pacing-test', requestDelayMs };
+  const serverConfig: ServerConfig = {
+    userAgent: 'pacing-test',
+    requestDelayMs,
+    clampLimits: true,
+  };
   return new LocApiService(config, await createInMemoryStorage(), serverConfig);
 }
 

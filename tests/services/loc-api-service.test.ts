@@ -136,6 +136,10 @@ describe('isCodedDate (#69)', () => {
     '[ca. 1911]',
     '3 June 1902.',
     '186500',
+    '6/30/10.',
+    '04/10/1967 [10 April 1967]',
+    '18600000/1942000',
+    '18600000/19420000/19500000',
   ])('reads %j as a date', (value) => {
     expect(isCodedDate(value)).toBe(false);
   });
@@ -154,6 +158,18 @@ describe('isCodedDate (#69)', () => {
 });
 
 describe('compactDate (#88)', () => {
+  it.each<[string, string | undefined]>([
+    ['18600000/19420000', '1860/1942'],
+    ['19370100/19370200', '1937-01/1937-02'],
+    ['19010926/19020430', '1901-09-26/1902-04-30'],
+    ['19130619/19130600', '1913-06-19/1913-06'],
+    ['18631300/19420000', undefined],
+    ['19000101/19000229', undefined],
+  ])('reads both bounds of %s or neither (#101)', (value, expected) => {
+    expect(isCodedDate(value)).toBe(true);
+    expect(compactDate(value)).toBe(expected);
+  });
+
   it.each([
     ['18630000', '1863'],
     ['19660000', '1966'],
@@ -457,7 +473,7 @@ describe('LocApiService.search', () => {
   });
 
   it.each([500, 502, 503, 403])(
-    'throws ServiceUnavailable carrying upstream_unavailable and the bare status on HTTP %i',
+    'reports the status and adds search recovery only on HTTP 503 (received %i)',
     async (status) => {
       vi.stubGlobal('fetch', mockFetch('Internal Server Error', status));
       const ctx = createMockContext();
@@ -467,7 +483,15 @@ describe('LocApiService.search', () => {
         code: JsonRpcErrorCode.ServiceUnavailable,
         message: `LOC API returned HTTP ${status}`,
       });
-      expect((err as { data?: unknown }).data).toEqual({ status, reason: 'upstream_unavailable' });
+      expect((err as { data?: unknown }).data).toEqual({
+        status,
+        reason: 'upstream_unavailable',
+        ...(status === 503 && {
+          recovery: {
+            hint: 'Retry once with the same search. If it fails again, narrow the query or lower the limit. If that also fails, retry in a few minutes.',
+          },
+        }),
+      });
     },
   );
 
@@ -548,12 +572,13 @@ describe('LocApiService.search', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  // The page size reaches the ceiling check as the `c` sent — `limit`, served as at most 100.
+  // The ceiling applies to the served size, even when a larger page was requested.
   it.each([
     { limit: 3, last: 33_333 },
     { limit: 25, last: 4_000 },
     { limit: 100, last: 1_000 },
-    { limit: 250, last: 1_000 },
+    { limit: 250, last: 400 },
+    { limit: 5000, last: 400 },
   ])(
     'reads a 400 as the retrieval ceiling only past page $last at limit $limit (#86)',
     async ({ limit, last }) => {
@@ -573,7 +598,7 @@ describe('LocApiService.search', () => {
         pagination: {
           total: 0,
           page: last + 1,
-          perPage: Math.min(limit, 100),
+          perPage: Math.min(limit, 250),
           pages: 0,
           hasNext: false,
           ceilingReached: true,
@@ -582,6 +607,21 @@ describe('LocApiService.search', () => {
       expect(fetchSpy).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('sends c=1000 for the full collection list and uses it when perpage is missing', async () => {
+    const fetchSpy = mockFetch(
+      JSON.stringify({ results: [{ title: 'Railroads' }], pagination: { of: 596, total: 1 } }),
+    );
+    vi.stubGlobal('fetch', fetchSpy);
+    const result = await getLocApiService().browseCollections({ limit: 1000 }, createMockContext());
+    expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('c')).toBe('1000');
+    expect(result.pagination).toMatchObject({
+      perPage: 1000,
+      total: 596,
+      pages: 1,
+      hasNext: false,
+    });
+  });
 
   it('fails a within-ceiling 400 challenge as a soft block, as it does any other status (#86)', async () => {
     vi.stubGlobal(
@@ -1063,6 +1103,107 @@ describe('LocApiService subjects and facets (#57)', () => {
     expect(result.items).toHaveLength(POSTERS_PHOTOS_SEARCH.results.length);
   });
 
+  it('maps every supported original format and retains all other values in LOC order', async () => {
+    // /search/?q=*&at=results,pagination,facets&c=1
+    const filters = [
+      { value: 'newspaper', count: 2734147 },
+      { value: 'photo, print, drawing', count: 1174328 },
+      { value: 'book', count: 315596 },
+      { value: 'manuscript/mixed material', count: 175571 },
+      { value: 'notated music', count: 141411 },
+      { value: 'periodical', count: 32924 },
+      { value: 'sound recording', count: 3565 },
+      { value: '3d object', count: 2055 },
+      { value: 'film, video', count: 1016 },
+      { value: 'web page', count: 455 },
+      { value: 'software, e-resource', count: 399 },
+      { value: 'map', count: 361 },
+    ];
+    fetchSpy.mockResolvedValue(json({ facets: [{ type: 'original-format', filters }] }));
+    const { facets } = await getLocApiService().search(
+      { query: '*', includeFacets: true },
+      createMockContext(),
+    );
+    expect(facets?.format).toStrictEqual([
+      { value: 'newspaper', count: 2734147, format: 'newspaper' },
+      { value: 'photo, print, drawing', count: 1174328, format: 'photo' },
+      { value: 'book', count: 315596, format: 'book' },
+      { value: 'manuscript/mixed material', count: 175571, format: 'manuscript' },
+      { value: 'notated music', count: 141411, format: 'notated-music' },
+      { value: 'periodical', count: 32924 },
+      { value: 'sound recording', count: 3565, format: 'audio' },
+      { value: '3d object', count: 2055 },
+      { value: 'film, video', count: 1016, format: 'film' },
+      { value: 'web page', count: 455 },
+      { value: 'software, e-resource', count: 399 },
+      { value: 'map', count: 361, format: 'map' },
+    ]);
+  });
+
+  it('reads bounds only from dates in the on link and skips grouping headers', async () => {
+    const filters = [
+      { value: 'YEAR', title: '1930/1939', count: 5576, on: null },
+      { title: '1939', count: 3080, on: 'https://www.loc.gov/photos/?c=1&dates=1939&q=lange' },
+      { title: '20th century', count: 25, on: '?dates=1900%2F1999' },
+      { title: '1800 to 1899', count: 3, on: '?q=dates=1800/1899' },
+      { title: '1900 &amp; later', count: 4, on: 'https://[?dates=1900' },
+      { title: 'Earlier', count: 1, on: '?dates=1900/191' },
+      { title: 'Several', count: 4, on: '?dates=1900&dates=1950' },
+      { title: 'Undated', count: 2, value: 'unknown', on: null },
+      { title: 'A decade', count: 3, value: 'DECADE', on: '?dates=1920/1929' },
+      { title: 'Unknown', on: '?dates=1939' },
+      { count: 5, on: '?dates=1936' },
+    ];
+    fetchSpy.mockResolvedValue(json({ facets: [{ type: 'dates', filters }] }));
+    const { facets } = await getLocApiService().search(
+      { query: 'lange', includeFacets: true },
+      createMockContext(),
+    );
+    expect(facets?.date).toStrictEqual([
+      { label: '1939', count: 3080, date_start: 1939, date_end: 1939 },
+      { label: '20th century', count: 25, date_start: 1900, date_end: 1999 },
+      { label: '1800 to 1899', count: 3 },
+      { label: '1900 & later', count: 4 },
+      { label: 'Earlier', count: 1 },
+      { label: 'Several', count: 4 },
+      { label: 'Undated', count: 2 },
+      { label: 'A decade', count: 3, date_start: 1920, date_end: 1929 },
+    ]);
+  });
+
+  it('retains twelve overlapping months with no year bounds', async () => {
+    const months = [
+      'December',
+      'November',
+      'October',
+      'September',
+      'August',
+      'July',
+      'June',
+      'May',
+      'April',
+      'March',
+      'February',
+      'January',
+    ];
+    const filters = [
+      { value: 'MONTH', title: '1936/1936', count: 779, on: null },
+      ...months.map((month, i) => ({
+        title: `${month}, 1936`,
+        count: 779,
+        on: `/photos/?dates=1936-${String(12 - i).padStart(2, '0')}`,
+      })),
+    ];
+    fetchSpy.mockResolvedValue(json({ facets: [{ type: 'dates', filters }] }));
+    const { facets } = await getLocApiService().search(
+      { query: 'lange', dates: '1936/1936', includeFacets: true },
+      createMockContext(),
+    );
+    expect(facets?.date).toStrictEqual(
+      months.map((month) => ({ label: `${month}, 1936`, count: 779 })),
+    );
+  });
+
   it('skips facet entries missing a value or count', async () => {
     fetchSpy.mockImplementation(async () =>
       json({
@@ -1086,6 +1227,8 @@ describe('LocApiService subjects and facets (#57)', () => {
       subject: [{ value: 'jazz', count: 4 }],
       location: [],
       contributor: [],
+      format: [],
+      date: [],
     });
   });
 
@@ -1098,7 +1241,7 @@ describe('LocApiService subjects and facets (#57)', () => {
       createMockContext(),
     );
 
-    expect(facets).toEqual({ subject: [], location: [], contributor: [] });
+    expect(facets).toEqual({ subject: [], location: [], contributor: [], format: [], date: [] });
   });
 
   it('ANDs subject terms and the location into one fa value', async () => {
@@ -1473,6 +1616,11 @@ describe('LocApiService.getItem', () => {
         'the cataloged date over the compact one',
         { date: '1936-01-01', created_published_date: '1936 Apr.', item: { date: '19360400' } },
         '1936 Apr.',
+      ],
+      [
+        'the cataloged date over a compact range',
+        { created_published_date: 'circa 1940', item: { date: '19390000/19410000' } },
+        'circa 1940',
       ],
       [
         'the item.date when the compact number is no calendar date',
@@ -2081,6 +2229,16 @@ describe('LocApiService.getItem', () => {
     expect(result).not.toHaveProperty('access_restricted');
   });
 
+  it('keeps scalar citations and prefers physical_description over medium', async () => {
+    serveByHost({
+      'www.loc.gov': {
+        item: { call_number: 'P&amp;P', physical_description: '1 print', medium: 'unused' },
+      },
+    });
+    const result = await getLocApiService().getItem('print', createMockContext());
+    expect(result).toMatchObject({ call_number: 'P&P', physical_description: '1 print' });
+  });
+
   it('extracts call_number when upstream sends it as an array', async () => {
     vi.stubGlobal(
       'fetch',
@@ -2099,7 +2257,24 @@ describe('LocApiService.getItem', () => {
     const ctx = createMockContext();
     const svc = getLocApiService();
     const result = await svc.getItem('arr-call', ctx);
-    expect(result.call_number).toBe('LOT 1234');
+    expect(result.call_number).toBe('LOT 1234 | Alternate shelf mark');
+  });
+
+  it('decodes every citation entry once, keeping box-first order and punctuation (#100)', async () => {
+    serveByHost({
+      'www.loc.gov': {
+        item: {
+          call_number: ['mss34736, box 8', 'series: A &amp;amp; B'],
+          physical_description: ['1 print &amp; sleeve', '1 reel; A &amp;amp; B'],
+          medium: 'unused',
+        },
+      },
+    });
+    const result = await getLocApiService().getItem('print', createMockContext());
+    expect(result).toMatchObject({
+      call_number: 'mss34736, box 8 | series: A &amp; B',
+      physical_description: '1 print & sleeve | 1 reel; A &amp; B',
+    });
   });
 
   it('keeps access_restricted when upstream reports false', async () => {
@@ -3399,6 +3574,27 @@ describe('LocApiService.getNewspaperPage', () => {
     });
   });
 
+  it.each([0, -1, 1.5, 1, 19])(
+    'handles a bare URL with segment_count %j',
+    async (segment_count) => {
+      vi.stubGlobal('fetch', mockFetch(JSON.stringify({ resource: { segment_count } })));
+      const page = await getLocApiService().getNewspaperPage(
+        'https://www.loc.gov/resource/mss34736.01001/',
+        createMockContext(),
+      );
+      expect(page.sequence).toBe(segment_count === 1 || segment_count === 19 ? 1 : undefined);
+    },
+  );
+
+  it('does not infer a default page for a malformed explicit selector', async () => {
+    vi.stubGlobal('fetch', mockFetch(JSON.stringify({ resource: { segment_count: 19 } })));
+    const page = await getLocApiService().getNewspaperPage(
+      'https://www.loc.gov/resource/mss34736.01001/?sp=1e1',
+      createMockContext(),
+    );
+    expect(page).not.toHaveProperty('sequence');
+  });
+
   it('omits date and sequence when neither the resource nor the URL provides them', async () => {
     const resourceBody = JSON.stringify({
       resource: { url: 'https://www.loc.gov/resource/gdc.00519798608/' },
@@ -4204,7 +4400,7 @@ describe('LocApiService out-of-range 404 (#40)', () => {
   ) => Promise<{ items: unknown[]; pagination: LocPagination }>;
 
   /** An item search that asks for facets gets empty ones on a page LOC will not serve. */
-  const noFacets = { facets: { subject: [], location: [], contributor: [] } };
+  const noFacets = { facets: { subject: [], location: [], contributor: [], format: [], date: [] } };
 
   const endpoints: { name: string; path: string; call: SearchCall; extra?: object }[] = [
     {
@@ -4417,6 +4613,8 @@ describe('LocApiService upstream text (#65)', () => {
       subject: [{ value: 'arts & crafts', count: 3 }],
       location: [{ value: 'saint-étienne', count: 1 }],
       contributor: [],
+      format: [],
+      date: [],
     });
   });
 

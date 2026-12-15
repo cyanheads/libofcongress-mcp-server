@@ -41,14 +41,14 @@ describe('noticeWriter', () => {
 
 describe('pageSizeClampNotice', () => {
   it('names the requested limit, the cap, and the next page when one follows', () => {
-    expect(pageSizeClampNotice(500, 100, 3, true)).toBe(
-      'Requested limit 500 exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages. Request page 4 with limit 100 for the next results.',
+    expect(pageSizeClampNotice(500, 250, 3, true)).toBe(
+      'Requested limit 500 exceeds the per-call cap of 250; this page holds up to 250 results, and page numbers count 250-result pages. Request page 4 with limit 250 for the next results.',
     );
   });
 
   it('drops the next-page sentence when no page follows', () => {
-    expect(pageSizeClampNotice(101, 100, 1, false)).toBe(
-      'Requested limit 101 exceeds the per-call cap of 100; this page holds up to 100 results, and page numbers count 100-result pages.',
+    expect(pageSizeClampNotice(1001, 1000, 1, false)).toBe(
+      'Requested limit 1001 exceeds the per-call cap of 1000; this page holds up to 1000 results, and page numbers count 1000-result pages.',
     );
   });
 });

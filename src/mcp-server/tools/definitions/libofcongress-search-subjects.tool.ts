@@ -8,11 +8,14 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { noticeWriter, renderNotice } from '@/mcp-server/tools/notices.js';
 import { inlineText } from '@/mcp-server/tools/render-text.js';
 import { getLcLinkedDataService } from '@/services/lc-linked-data/lc-linked-data-service.js';
+import { limitExceeded, pageLimitFor } from '@/services/page-limit.js';
 
 /** Most headings one call returns, matching id.loc.gov's page cap. */
 const MAX_HEADINGS_PER_CALL = 250;
 
-export const locSearchSubjects = tool('libofcongress_search_subjects', {
+const TOOL_NAME = 'libofcongress_search_subjects';
+
+export const locSearchSubjects = tool(TOOL_NAME, {
   title: 'Search LC Subject Headings',
   description:
     'Search Library of Congress Subject Headings (LCSH) by keyword. Returns authorized subject headings and their URIs in a stable paged order, promoting an exact match from the first 50 results to the start; a partial word with no keyword match returns the headings that begin with it. Use the returned label as the subject filter in libofcongress_search_items — LCSH uses precise, standardized terms that differ from natural language (e.g., "World War, 1939-1945" not "World War II"; "Aerial photography" not "Photography, Aerial"). Running this tool before a subject-filtered libofcongress_search_items dramatically improves result quality.',
@@ -24,7 +27,7 @@ export const locSearchSubjects = tool('libofcongress_search_subjects', {
       .trim()
       .min(1)
       .describe(
-        'Keyword or partial subject heading to search for (e.g., "civil war", "immigration", "jazz").',
+        'Keyword or partial subject heading with at least one letter or number in any script (e.g., "civil war", "immigration", "jazz"). Use "*" for all headings. A leading hyphen excludes a word (e.g., "-jazz").',
       ),
     limit: z
       .number()
@@ -32,7 +35,7 @@ export const locSearchSubjects = tool('libofcongress_search_subjects', {
       .min(1)
       .default(10)
       .describe(
-        `Subject headings to return. Default 10. Larger requests return at most ${MAX_HEADINGS_PER_CALL} headings per call.`,
+        `Subject headings to return. Default 10. Per-call cap: ${MAX_HEADINGS_PER_CALL} headings. Larger requests are capped by default or rejected in strict mode.`,
       ),
     offset: z
       .number()
@@ -91,7 +94,7 @@ export const locSearchSubjects = tool('libofcongress_search_subjects', {
       .number()
       .optional()
       .describe(
-        'The heading count actually applied when limit exceeded the per-call cap of 250. Absent when limit was within the cap.',
+        `The heading count actually applied when limit exceeded the per-call cap of ${MAX_HEADINGS_PER_CALL}. Absent when limit was within the cap.`,
       ),
     notice: z
       .string()
@@ -104,6 +107,15 @@ export const locSearchSubjects = tool('libofcongress_search_subjects', {
   enrichmentTrailer: { notice: { render: renderNotice } },
 
   errors: [
+    limitExceeded,
+    {
+      reason: 'invalid_query',
+      code: JsonRpcErrorCode.ValidationError,
+      retryable: false,
+      when: 'The query has no letter or number and is not the wildcard "*", or LC Linked Data rejected it with HTTP 400.',
+      recovery:
+        'Use a subject heading or keyword and remove punctuation standing alone. To browse all headings, use "*".',
+    },
     {
       reason: 'request_timed_out',
       code: JsonRpcErrorCode.Timeout,
@@ -115,15 +127,20 @@ export const locSearchSubjects = tool('libofcongress_search_subjects', {
       reason: 'upstream_unavailable',
       code: JsonRpcErrorCode.ServiceUnavailable,
       thrownBy: 'service',
-      when: 'The Library of Congress subject heading service could not be reached, or answered with an error status, an HTML page, or an unreadable response instead of its JSON.',
+      when: 'The Library of Congress subject heading service could not be reached, or returned an error status other than HTTP 400, an HTML page, or an unreadable response instead of its JSON.',
       recovery:
         'Retry in a few minutes; the Library of Congress subject heading service is temporarily unavailable.',
     },
   ],
 
   async handler(input, ctx) {
-    ctx.log.info('libofcongress_search_subjects', { query: input.query, limit: input.limit });
-    const limit = Math.min(input.limit, MAX_HEADINGS_PER_CALL);
+    if (input.query !== '*' && !/[\p{L}\p{N}]/u.test(input.query)) {
+      throw ctx.fail('invalid_query', 'The subject query needs a letter or number.', {
+        field: 'query',
+      });
+    }
+    ctx.log.info(TOOL_NAME, { query: input.query, limit: input.limit });
+    const limit = pageLimitFor(ctx, TOOL_NAME, input.limit, MAX_HEADINGS_PER_CALL);
     const svc = getLcLinkedDataService();
     let result: Awaited<ReturnType<typeof svc.searchSubjects>>;
     try {
