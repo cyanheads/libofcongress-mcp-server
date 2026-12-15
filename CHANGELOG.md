@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.6.3](changelog/0.6.x/0.6.3.md) — 2026-12-15
+
+Retrieve up to 250 items or newspaper pages per search, see counts by format and date, and continue reading beyond the first ten matching passages.
+
 ## [0.6.2](changelog/0.6.x/0.6.2.md) — 2026-12-14
 
 Search across digitized book pages and read long OCR text and transcriptions in parts.
