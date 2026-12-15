@@ -7,13 +7,13 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.6.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/libofcongress-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/%40cyanheads%2Flibofcongress-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/libofcongress-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.6.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/libofcongress-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/%40cyanheads%2Flibofcongress-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/libofcongress-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/libofcongress-mcp-server/releases/latest/download/libofcongress-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=libofcongress-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvbGlib2Zjb25ncmVzcy1tY3Atc2VydmVyIl19) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22libofcongress-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Flibofcongress-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/libofcongress-mcp-server/releases/latest/download/libofcongress-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22libofcongress-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Flibofcongress-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -36,9 +36,9 @@ Library of Congress digital collections, Chronicling America historic newspapers
 | Tool | Description |
 |:-----|:------------|
 | `libofcongress_search_items` | Search LOC digital collections by keyword with format, date range, subject, location, contributor, and collection filters. |
-| `libofcongress_get_item` | Retrieve full metadata for a specific LOC digital item — imprint, contributors, subjects, rights, formats, its digital resources, and a paged list of its pages. |
+| `libofcongress_get_item` | Retrieve item metadata, digital resources and a page inventory. Find passages across searchable book pages. |
 | `libofcongress_search_newspapers` | Search historical newspaper pages in the Chronicling America corpus, with an excerpt of each page's opening OCR text. |
-| `libofcongress_get_newspaper_page` | Retrieve the full text and metadata of one page — a newspaper page, or a book or manuscript page from `libofcongress_get_item` — or only the passages around a search term. |
+| `libofcongress_get_newspaper_page` | Read a newspaper, book or manuscript page or a document transcription in full, in parts, or around a search term. |
 | `libofcongress_search_subjects` | Search Library of Congress Subject Headings (LCSH) by keyword. |
 | `libofcongress_browse_collections` | List and browse LOC curated digital collections, optionally filtered by keyword. |
 
@@ -56,9 +56,11 @@ All resource data is also reachable via `libofcongress_get_item`. Use `libofcong
 
 ## Capability reference
 
+Use `q`, `keyword`, or `keywords` for `query` on the four tools that accept it. Newspaper searches also accept `date1` or `start_date` for `date_start` and `date2` or `end_date` for `date_end`. Item lookups accept `id` for `item_id` and page reads accept `url` for `page_url`. Send only one name for each input.
+
 ### `libofcongress_search_items` <sub>tool</sub>
 
-- Filters: eight material formats (`photo`, `map`, `newspaper`, `manuscript`, `audio`, `film`, `book`, `notated-music`), inclusive year range (`date_start`/`date_end`), `subject` (an LCSH heading from `libofcongress_search_subjects` or a facet term), location, `contributor` (a name as LOC indexes it, without dates or roles), and `collection_slug` (from `libofcongress_browse_collections`, combinable with `format`); up to 100 results per page — a larger `limit` (up to 1000) is served as 100 with `effectiveLimit` and a notice
+- Filters: eight material formats (`photo`, `map`, `newspaper`, `manuscript`, `audio`, `film`, `book`, `notated-music`), inclusive year range (`date_start`/`date_end`), `subject` (an LCSH heading from `libofcongress_search_subjects` or a facet term), location, `contributor` (a name as LOC indexes it, without dates or roles), and `collection_slug` (from `libofcongress_browse_collections`, combinable with `format`); up to 100 results per page — a larger `limit` is served as 100 with `effectiveLimit` and a notice
 - Use `query: "*"` to browse without a keyword. `sort` accepts `relevance` (default), `date` (oldest first), or `date_desc` (newest first); `effectiveSort` echoes the order LOC applies before pagination
 - Each result carries `date` as LOC catalogs it and `is_item`: `true` for catalog items whose `id` resolves via `libofcongress_get_item`, `false` for other resources. Newspaper rows include `page_url` for `libofcongress_get_newspaper_page`; retired catalog links carry `link_notice` and retain their original URL. Other non-item rows can be opened at `url`. `contributor_terms` lists the contributors LOC credits a row with, in the form the `contributor` filter accepts
 - `include_facets: true` adds `subject_facets`, `location_facets`, and `contributor_facets` (LOC's top 10 terms across all matches, each with its item count); off by default since it slows every search. A zero-result notice names the subject terms, location, and contributor applied
@@ -70,13 +72,15 @@ All resource data is also reachable via `libofcongress_get_item`. Use `libofcong
 
 - Takes a search result's `id` (simple or multi-segment, e.g. `sn95047246/1935-09-05/ed-1`), a loc.gov item link, or an `lccn.loc.gov` permalink; any other URL is rejected as `invalid_item_id` before any request
 - Returns the `imprint`, contributors with roles and `contributor_terms` (the names the search `contributor` filter accepts), LCSH `subject_headings`, `subject_terms` (the lowercase terms the search `subject` filter accepts), notes, summary, languages, locations, `rights_information` as plain text, physical description, call number, former IDs, formats, and `access_restricted`; fields absent upstream are omitted
-- `resources` lists every digital resource with its page count, `image`, `pdf`, `audio` (MP3), `video` (MP4), and `download_restricted`; a recording, tape side, or film reel LOC sends with only its media file has no `url` and no pages. `has_transcription` marks a resource whose document has one transcription, which `libofcongress_get_newspaper_page` returns for any of its pages. `pages` lists 50 pages at a time by default (`page_offset`, `page_limit`, `page_total`, `next_page_offset`; at most 100 per call — a larger `page_limit`, up to 1000, is served as 100 with `effectivePageLimit` and a notice), each with a `page_url` and `has_text` that read through `libofcongress_get_newspaper_page`. `include_files: true` adds each page's download URLs
+- To find pages that mention a term, pass `match` with the same syntax as a page search. For example, `{"item_id":"28029803","match":"gettysburg"}` searches the book independently of `page_offset`. Each entry in `text_matches` gives the page URL, sequence, hit count and passages. Follow `next_match_offset` as `match_offset` for the next ten matching pages
+- `match_count` and `match_page_total` count hits and pages across the resources searched. Check notices for skipped resources. If none could be searched, the match fields are absent
+- `resources` lists every digital resource with its page count, `image`, `pdf`, `audio` (MP3), `video` (MP4), and `download_restricted`; a recording, tape side, or film reel LOC sends with only its media file has no `url` and no pages. `has_transcription` marks a resource whose document has one transcription, which `libofcongress_get_newspaper_page` returns for any of its pages. `pages` lists 50 pages at a time by default (`page_offset`, `page_limit`, `page_total`, `next_page_offset`; at most 100 per call — a larger `page_limit` is served as 100 with `effectivePageLimit` and a notice), each with a `page_url` and `has_text` that read through `libofcongress_get_newspaper_page`. `include_files: true` adds each page's download URLs
 
 ---
 
 ### `libofcongress_search_newspapers` <sub>tool</sub>
 
-- Filters: keyword, inclusive date range down to the day (`date_start`/`date_end` take an integer year or a `YYYY`, `YYYY-MM`, or `YYYY-MM-DD` string), indexed state/province (full name or supported US postal code), newspaper title (the exact `newspaper_title` of a search result), and `language` (as LOC indexes it, e.g. `german`; a bilingual page matches each of its languages); up to 100 results per page — a larger `limit` (up to 1000) is served as 100 with `effectiveLimit` and a notice
+- Filters: keyword, inclusive date range down to the day (`date_start`/`date_end` take an integer year or a `YYYY`, `YYYY-MM`, or `YYYY-MM-DD` string), indexed state/province (full name or supported US postal code), newspaper title (the exact `newspaper_title` of a search result), and `language` (as LOC indexes it, e.g. `german`; a bilingual page matches each of its languages); up to 100 results per page — a larger `limit` is served as 100 with `effectiveLimit` and a notice
 - `sort` accepts `relevance` (default), `date` (oldest first), or `date_desc` (newest first); `effectiveSort` echoes the applied order
 - Each result carries the opening ~500 characters of the page's OCR text, `states`, `languages`, and the `url` that `libofcongress_get_newspaper_page` takes verbatim
 - `include_facets: true` adds `newspaper_title_facets`, `state_facets`, and `language_facets` (LOC's top 10 values across all matches, each with LOC's page count), the values the `newspaper_title`, `state`, and `language` filters accept unchanged; off by default since LOC's facet block is large. A `|` inside a filter value is rejected as `invalid_filter_value` (one at either end is dropped); a query LOC refuses as too long fails as `query_too_long`
@@ -88,14 +92,15 @@ All resource data is also reachable via `libofcongress_get_item`. Use `libofcong
 
 - Takes the `url` from a `libofcongress_search_newspapers` result, or a `pages[].page_url` from `libofcongress_get_item` (newspaper, book, and manuscript pages alike), plus Chronicling America page links; a link that names no single page, any other host, or a malformed path or `sp` is rejected as `invalid_page_url` before any request
 - Returns the page's text as `ocr_text` with `newspaper_title`, `date`, `place_of_publication`, `states`, `edition`, `sequence`, `segment_count`, `item_title`, and `item_id` (pass it to `libofcongress_get_item` to list the item's pages). `ocr_available: false` marks an image-only page, and a `notice` explains an empty result: the text service did not answer (retry), the body could not be read as text, or the page is blank
-- A manuscript or printed pamphlet LOC transcribed as one document (the Lincoln papers, for one) returns that whole transcription as `ocr_text` on any of its pages, `text_scope: "document"`, with `text_attribution` when LOC names a transcriber; a page with a text service of its own is `text_scope: "page"`. A manuscript's transcription omits the editors' notes and the wording the writer canceled
+- Read long texts in parts with `text_limit` and zero-based `text_offset`, both in Unicode code points. Use `next_offset` on the same page to continue. `text_total` gives the full length when known. Omit both inputs for the whole text, and use `match` separately
+- A manuscript or printed pamphlet LOC transcribed as one document (the Lincoln papers, for one) returns that transcription as `ocr_text` on any of its pages (in full by default), `text_scope: "document"`, with `text_attribution` when LOC names a transcriber; a page with a text service of its own is `text_scope: "page"`. A manuscript's transcription omits the editors' notes and the wording the writer canceled
 - `match` returns only the passages around a term — pass the query you searched with. Space-separated words are separate terms and a double-quoted span is one phrase, matched case-insensitively. `matches` holds up to 10 passages of about 300 characters either side of each occurrence, `match_count` counts every occurrence, and `ocr_text` is empty; a notice says when nothing matched or some occurrences fall outside the passages. If text retrieval fails, both match fields are absent because the result is unknown; blank and image-only pages still report zero
 
 ---
 
 ### `libofcongress_search_subjects` <sub>tool</sub>
 
-- Keyword query, up to 250 results per call (default 10; a larger `limit`, up to 1000, returns up to 250 with a notice); returns the authorized LCSH `label` and stable LOC `uri`
+- Search by keyword for authorized LCSH labels (`label`) and stable LOC identifiers (`uri`). The default `limit` is 10. Requests above 250 return up to 250 headings with `effectiveLimit` and a notice
 - Start at `offset: 0` (default), then pass `next_offset` to continue. `total` counts this page's headings; the final or past-end page omits `next_offset`. A past-end offset succeeds empty with a recovery notice
 - An exact match from the first 50 results moves to the start. Subsequent offsets and changed limits preserve that ordering while the upstream results remain unchanged
 - Pass the label verbatim as `libofcongress_search_items`'s `subject` filter. A partial word (`aerial photog`) falls back to headings that begin with it
@@ -104,7 +109,7 @@ All resource data is also reachable via `libofcongress_get_item`. Use `libofcong
 
 ### `libofcongress_browse_collections` <sub>tool</sub>
 
-- Optional keyword filter on collection name and description; up to 100 collections per page — a larger `limit` (up to 1000) is served as a 100-collection page with `effectiveLimit` and a notice
+- Optional keyword filter on collection name and description; up to 100 collections per page — a larger `limit` is served as a 100-collection page with `effectiveLimit` and a notice
 - Each collection carries a `slug` for `libofcongress_search_items`'s `collection_slug` (taken from the loc.gov route, not derivable from the title); `item_count` is approximate and omitted when LOC doesn't provide it
 - A keyword LOC refuses as too long fails as `query_too_long`
 
@@ -123,7 +128,8 @@ Library of Congress-specific:
 
 - Request queue in front of `www.loc.gov`: calls start in arrival order, at least `LOC_REQUEST_DELAY_MS` apart (default 3100ms, ~19 req/min), never exceeding LOC's 20 per minute. A call that cannot start in time fails as `server_busy` with `retryAfter`
 - Rate-limit handling: a 429 triggers LOC's 1-hour block, and calls fail without sending anything until it lifts (never retried); a Cloudflare challenge or HTML page instead of JSON fails as `upstream_unavailable` with `retryAfter: 60`. `libofcongress_search_subjects` (`id.loc.gov`) is unaffected
-- A 50-second budget per tool call covers queue wait, retries, and the OCR or transcription fetch, so a slow upstream fails as `request_timed_out`, which on the `www.loc.gov` tools is retryable with a recovery that leads with one unchanged retry; other upstream failures (dropped connections, any other error status, empty or truncated bodies) fail as `upstream_unavailable` with a retry hint
+- The 50-second budget covers queue wait, retries and all text reads. A timeout on the main request returns `request_timed_out`. On the `www.loc.gov` tools, try the same call once more. Other upstream failures return `upstream_unavailable` with a recovery hint
+- For an item lookup, LOC can return HTTP 503 for a missing ID. The tool and item resource recheck a plain 503 once if the budget still allows it. If it persists, verify the ID with `libofcongress_search_items` before retrying later
 - Pages past the end of the results or past the retrieval ceiling return an empty result with a notice, not an error
 - Newspaper OCR is surfaced as-is; 19th-century or degraded pages may contain garbled text
 
@@ -176,12 +182,19 @@ All configuration is validated at startup via Zod schemas in `src/config/server-
 | `MCP_AUTH_MODE` | Auth mode: `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_SESSION_MODE` | HTTP session mode. This server is explicitly stateless. | `stateless` |
 | `MCP_LOG_LEVEL` | Log level (RFC 5424). | `info` |
-| `LOGS_DIR` | Directory for log files (Node.js only). | `<project-root>/logs` |
+| `LOGS_DIR` | Directory for log files (Node.js only). Relative paths resolve from the installed server package's root. | `<app-root>/logs` |
 | `LOG_TOOL_FAILURE_PAYLOADS` | Log each failed tool call's arguments and result, redacted by key name and capped at `LOG_TOOL_FAILURE_PAYLOAD_MAX_BYTES` (default `16384`). A secret inside a free-form value is not redacted. | `false` |
 | `STORAGE_PROVIDER_TYPE` | Storage backend. | `in-memory` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry instrumentation](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry) (spans, metrics, completion logs). | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the full list of optional overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

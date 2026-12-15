@@ -4,7 +4,7 @@ description: Follow collection, item, and page identifiers with libofcongress_* 
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -17,7 +17,7 @@ Use these tools for Library of Congress digital collections, Chronicling America
 |:------|:---------------|:---------|
 | Collection slug | `libofcongress_browse_collections` | Scope `libofcongress_search_items` to the collection; never derive a slug from its title |
 | Item ID | A `libofcongress_search_items` result with `is_item` true, or the `item_id` returned by `libofcongress_get_newspaper_page` | `libofcongress_get_item` |
-| Page URL | `libofcongress_search_newspapers`, a newspaper row's `page_url` in `libofcongress_search_items`, or `pages[].page_url` in `libofcongress_get_item` | `libofcongress_get_newspaper_page`; do not construct page URLs |
+| Page URL | `libofcongress_search_newspapers`, a newspaper row's `page_url` in `libofcongress_search_items`, or either `pages[].page_url` or `text_matches[].page_url` in `libofcongress_get_item` | `libofcongress_get_newspaper_page`; do not construct page URLs |
 | Subject label | `libofcongress_search_subjects` | Subject-filter `libofcongress_search_items` with the label, not the authority URI |
 | Subject/location/contributor facet value | `subject_facets`, `location_facets`, and `contributor_facets` from `libofcongress_search_items` with `include_facets`; an item's `subject_terms` also supplies subject values, and a search row's or an item's `contributor_terms` supplies contributor values (an item's `contributors` carry dates and roles and match nothing) | Narrow the corresponding item search; a newspaper page or issue credits the institution that digitized it, not an author |
 | Newspaper title, state, or language | The full `newspaper_title`, `states`, or `languages` of a `libofcongress_search_newspapers` row, or `newspaper_title_facets`, `state_facets`, and `language_facets` with `include_facets` | Restrict another newspaper search to that value; pass it unchanged |
@@ -51,4 +51,8 @@ For subject-led discovery, resolve LCSH wording with `libofcongress_search_subje
 
 ### Read a book or manuscript
 
-Use `libofcongress_get_item` to obtain the page inventory and follow `next_page_offset` until the relevant pages are listed. Read pages marked `has_text` with `libofcongress_get_newspaper_page`, despite that tool's newspaper name. A resource marked `has_transcription` holds one transcription of its whole document: any of its pages returns it, even with `has_text` false, and it is the same on every page (`text_scope` "document"), so read one page rather than each. Otherwise passage matching scans one page at a time; it does not search the whole volume. For citations, use the item's contributors, title, imprint, and cataloged date, retaining uncertainty when a field is absent.
+To find a name or phrase across a digitized book, pass it as `match` to `libofcongress_get_item`. Follow `next_match_offset` with the same item and terms. A sequence number can recur across volumes, so cite the returned `page_url`. Check the notices before reporting a total. Counts cover only the resources searched, and absent counts mean the search could not establish a result. Read the page around a hit before quoting it. The book and page text can differ in spacing and punctuation.
+
+For pages outside the search coverage, follow `next_page_offset` through the inventory. Read pages marked `has_text` with `libofcongress_get_newspaper_page`, despite its newspaper name. For a resource marked `has_transcription`, any page can return the same document transcription, even if `has_text` is false. If `text_scope` is `document`, read it once.
+
+For a long read, omit `match` and choose a `text_limit`. Keep the same page URL, use each `next_offset` as `text_offset` and concatenate the parts without adding spaces or line breaks. For citations, use the item's contributors, title, imprint and cataloged date, retaining uncertainty when a field is absent.

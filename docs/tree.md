@@ -1,6 +1,6 @@
 # libofcongress-mcp-server - Directory Structure
 
-Generated on: 2026-11-13 17:48:58
+Generated on: 2026-12-15 00:18:11
 
 ```text
 libofcongress-mcp-server/
@@ -169,6 +169,7 @@ libofcongress-mcp-server/
 │   │   │   └── types.ts
 │   │   ├── loc-api/
 │   │   │   ├── date-range.ts
+│   │   │   ├── item-text-match.ts
 │   │   │   ├── loc-api-service.ts
 │   │   │   ├── loc-text.ts
 │   │   │   ├── loc-urls.ts
@@ -183,6 +184,7 @@ libofcongress-mcp-server/
 │   ├── config/
 │   │   └── server-config.test.ts
 │   ├── fixtures/
+│   │   ├── book-text.ts
 │   │   ├── lc-subject-suggest.ts
 │   │   ├── loc-challenge.ts
 │   │   ├── loc-items.ts
@@ -218,6 +220,7 @@ libofcongress-mcp-server/
 │       ├── libofcongress-browse-collections.tool.test.ts
 │       ├── libofcongress-get-item.tool.test.ts
 │       ├── libofcongress-get-newspaper-page.tool.test.ts
+│       ├── libofcongress-input.test.ts
 │       ├── libofcongress-search-items.tool.test.ts
 │       ├── libofcongress-search-newspapers.tool.test.ts
 │       ├── libofcongress-search-routing.test.ts
@@ -248,6 +251,7 @@ libofcongress-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
