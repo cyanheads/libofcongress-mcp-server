@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.6.4](changelog/0.6.x/0.6.4.md) — 2026-12-16
+
+Flag partial LOC search responses, read oral-history TEI transcripts, surface exact and variant subject matches, and add newspaper filters and item metadata fields.
+
 ## [0.6.3](changelog/0.6.x/0.6.3.md) — 2026-12-15
 
 Retrieve up to 250 items or newspaper pages per search, see counts by format and date, and continue reading beyond the first ten matching passages.
