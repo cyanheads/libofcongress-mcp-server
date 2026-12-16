@@ -219,15 +219,15 @@ src/
       loc-api-service.ts               # LOC JSON API client — www.loc.gov request queue, search, item fetch, page text (newspaper, book, manuscript)
       date-range.ts                     # `dates` range grammar — bound parsing, open-side fills, range checks
       item-text-match.ts                # Book text indexes, coverage and matching page windows
-      loc-text.ts                       # Upstream text — character references decoded once; HTML `item.rights` to plain text
+      loc-text.ts                       # Upstream text — character references decoded once; HTML `item.rights` to plain text; shared BMP typographic punctuation folding and exclusion-dash normalization
       loc-urls.ts                       # Caller item IDs and page URLs reduced to the forms the service requests
-      page-text-match.ts                # Literal term and phrase matching shared by page reads and book searches
+      page-text-match.ts                # Literal term and phrase matching (1:1 typographic folding, NFC on `match`) shared by page reads and book searches
       state-names.ts                    # Postal code → `location_state` name map for the newspaper state filter
-      subject-terms.ts                  # `subject` filter grammar — an LCSH heading split into the facet terms LOC indexes
-      tei-text.ts                       # `<tei2>` document transcriptions — reading text of `<body>`, editors' notes and canceled wording left out of manuscripts
+      subject-terms.ts                  # `subject` filter grammar — dash folding, LCSH heading split into facet terms, and abbreviated-place alternate check
+      tei-text.ts                       # `<tei2>` / `<TEI.2>` document transcriptions (manuscripts, pamphlets, oral histories) — reading text of `<body>`, editors' notes and canceled wording left out of manuscripts
       types.ts                          # Raw and normalized LOC API types
     lc-linked-data/
-      lc-linked-data-service.ts        # id.loc.gov LCSH subject suggest client (suggest2 keyword, left-anchored retry)
+      lc-linked-data-service.ts        # id.loc.gov LCSH subject suggest client (suggest2 keyword, exclusion-dash normalization, folded exact promotion, parallel `offset === 0` left-anchored `exact_matches` (`aLabel` + `vLabel`) lookup, left-anchored retry)
       types.ts                          # Subject heading types
   mcp-server/
     tools/notices.ts                             # Notice writer that keeps every notice a response raises; page-size clamp notice
