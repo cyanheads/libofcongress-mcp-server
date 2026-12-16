@@ -1,22 +1,23 @@
 /**
- * @fileoverview The reading text of a Library of Congress TEI transcription — the American Memory
- * `<tei2>` files LOC keeps as a resource's `fulltext_file` (Lincoln papers, Bell family papers,
- * California Gold, Rare Book printed ephemera, the African American Pamphlet Collection). Only
- * `<body>` is read. In a `<text type="manuscript">` the editors' apparatus and the wording the
- * writer canceled are left out; in a printed `<text>` (`type="publication"`) the same markup is
- * what the page prints — a footnote mark, a printed footnote, display type — and is kept:
+ * @fileoverview The reading text of a Library of Congress TEI transcription — the `<tei2>` and
+ * `<TEI.2>` files LOC keeps as a resource's `fulltext_file` or `fulltext` (Lincoln papers, Bell
+ * family papers, California Gold, Rare Book printed ephemera, the African American Pamphlet
+ * Collection, Civil Rights History Project, Veterans History Project). Only `<body>` is read. In a
+ * `<text type="manuscript">` the editors' apparatus and the wording the writer canceled are left
+ * out; in a printed `<text>` (`type="publication"`) or one without `type`, the same markup is kept:
  *
  * | element | reading text |
  * |:--|:--|
  * | `<teiheader>`, `<pageinfo>`, `<illus>` | dropped with their content |
- * | `<anchor>` (a footnote mark) | dropped in a manuscript; kept in print |
- * | `<note anchor.ids=…>` (an editors' footnote; a printed one in print) | dropped in a manuscript; kept in print |
- * | `<hi rend="other">` (canceled wording; display type in print) | dropped in a manuscript; kept in print |
+ * | `<anchor>` (a footnote mark) | dropped in a manuscript; kept otherwise |
+ * | `<note anchor.ids=…>` (an editors' footnote; a printed one in print) | dropped in a manuscript; kept otherwise |
+ * | `<hi rend="other">` (canceled wording; display type in print) | dropped in a manuscript; kept otherwise |
  * | `<note>` without `anchor.ids` (text written on the item) | kept |
  * | `<lb/>` | line break |
  * | `<hsep/>` (a gap within a printed line) | space |
  * | `<item>` | line break before it |
- * | `<p>`, `<div>`, `<head>`, `<list>` | paragraph break |
+ * | `<speaker>` | line break on open and close |
+ * | `<p>`, `<div>`, `<div1>`–`<div7>`, `<head>`, `<list>` | paragraph break |
  * | any other element (`<hi>` in other renditions, `<handwritten>`, `<superscript>`) | its text kept |
  *
  * No DTD or external entity is resolved: a DOCTYPE is skipped unread, and character and entity
@@ -30,12 +31,24 @@
 
 import { decodeText } from './loc-text.js';
 
-/** Root element name of a transcription; any other root is not one. */
-const ROOT = 'tei2';
+/** Accepted root element names (lowercased); any other root (including TEI P5 `<TEI>`) is rejected. */
+const ROOTS = new Set(['tei2', 'tei.2']);
 /** Elements whose content never reaches the reading text. */
 const DROPPED = new Set(['teiheader', 'pageinfo', 'illus']);
 /** Elements that set their content apart as a paragraph. */
-const PARAGRAPH = new Set(['p', 'div', 'head', 'list']);
+const PARAGRAPH = new Set([
+  'p',
+  'div',
+  'div1',
+  'div2',
+  'div3',
+  'div4',
+  'div5',
+  'div6',
+  'div7',
+  'head',
+  'list',
+]);
 
 /** XML whitespace: space, tab, line feed, carriage return. */
 function isSpace(code: number): boolean {
@@ -71,10 +84,10 @@ interface OpenElement {
 
 /**
  * The reading text of a TEI transcription file, or undefined when `xml` is not one: its root
- * element is not `tei2`, it has no `<body>`, or its markup does not parse (an unclosed tag,
- * comment, or attribute value; a close tag that does not match; a stray `<`; content after the
- * root). The text is the `<body>`'s, per the table in this module's header, with paragraphs
- * separated by a blank line and `<lb/>` lines by a line break.
+ * element is neither `tei2` nor `tei.2`, it has no `<body>`, or its markup does not parse (an
+ * unclosed tag, comment, or attribute value; a close tag that does not match; a stray `<`; content
+ * after the root). The text is the `<body>`'s, per the table in this module's header, with
+ * paragraphs separated by a blank line and `<lb/>` or `<speaker>` lines by a line break.
  */
 export function teiReadingText(xml: string): string | undefined {
   const stack: OpenElement[] = [];
@@ -174,7 +187,10 @@ export function teiReadingText(xml: string): string | undefined {
       if (xml.charCodeAt(k) !== 62 /* > */) return;
       const open = stack.pop();
       if (open?.name !== name) return;
-      if (PARAGRAPH.has(name) && reading()) paragraphBreak();
+      if (reading()) {
+        if (PARAGRAPH.has(name)) paragraphBreak();
+        else if (name === 'speaker') lineBreak();
+      }
       if (open.drops) dropDepth--;
       if (name === 'body') bodyDepth--;
       if (stack.length === 0) rootClosed = true;
@@ -229,8 +245,8 @@ export function teiReadingText(xml: string): string | undefined {
     i = k;
 
     if (stack.length === 0) {
-      // The first element is the root: a transcription's is tei2, and there is only one.
-      if (rootClosed || name !== ROOT || selfClosing) return;
+      // The first element is the root: a transcription's is tei2 or tei.2, and there is only one.
+      if (rootClosed || !ROOTS.has(name) || selfClosing) return;
     }
     const manuscript =
       name === 'text' ? textType === 'manuscript' : (stack.at(-1)?.manuscript ?? false);
@@ -239,7 +255,7 @@ export function teiReadingText(xml: string): string | undefined {
       (manuscript &&
         (name === 'anchor' || (name === 'note' && anchored) || (name === 'hi' && rendOther)));
     if (reading() && !drops) {
-      if (name === 'lb' || name === 'item') lineBreak();
+      if (name === 'lb' || name === 'item' || name === 'speaker') lineBreak();
       else if (name === 'hsep') gap ||= ' ';
       else if (PARAGRAPH.has(name)) paragraphBreak();
     }

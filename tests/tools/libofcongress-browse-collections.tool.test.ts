@@ -496,6 +496,102 @@ describe('locBrowseCollections', () => {
     },
   );
 
+  describe('partial search responses (#112)', () => {
+    const CAPTURED_PARTIAL_EMPTY = {
+      'options.is_partial': true,
+      pagination: { current: 1, from: 0, of: 0, perpage: 2, results: '0 - 0', to: 0, total: 1 },
+      results: [],
+    };
+
+    it('requests options.is_partial in at= and treats {} as complete', async () => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': {
+          ...(JSON.parse(makeCollectionsResponse()) as Record<string, unknown>),
+          'options.is_partial': {},
+        },
+      });
+      const result = await runToolContract(locBrowseCollections, {});
+      expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('at')).toBe(
+        'results,pagination,options.is_partial',
+      );
+      const sc = structured(result);
+      expect(sc).not.toHaveProperty('partial');
+      expect(sc).not.toHaveProperty('notice');
+      expect(contentText(result)).not.toContain('**Partial:**');
+    });
+
+    it('marks partial responses with rows, omits facet mentions, and preserves clamp notice', async () => {
+      serveByHost({
+        'www.loc.gov': {
+          ...(JSON.parse(makeCollectionsResponse()) as Record<string, unknown>),
+          'options.is_partial': true,
+        },
+      });
+      const result = await runToolContract(locBrowseCollections, { limit: 1001 });
+      const sc = structured(result);
+      expect(sc.partial).toBe(true);
+      expect(contentText(result).split('\n')[0]).toContain('| **Partial:** true');
+      const notice = String(sc.notice);
+      expect(notice).toContain('Requested limit 1001 exceeds');
+      expect(notice).toContain('lower bounds');
+      expect(notice).toContain('has_next: false');
+      expect(notice).not.toMatch(/facet/i);
+      expect(renderedContentText(result)).toContain('has_next: false');
+    });
+
+    it('fails captured partial empty collections on page 1 and page 3 after one request', async () => {
+      for (const page of [1, 3]) {
+        const fetchSpy = serveByHost({
+          'www.loc.gov': {
+            ...CAPTURED_PARTIAL_EMPTY,
+            pagination: { ...CAPTURED_PARTIAL_EMPTY.pagination, pages: 0 },
+          },
+        });
+        const result = await runToolContract(locBrowseCollections, { page });
+        expect(wireError(result)).toMatchObject({
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          data: { reason: 'incomplete_results', retryable: true },
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('documents partial responses in enrichment.notice without mentioning facets', () => {
+      const desc = String(locBrowseCollections.enrichment?.notice.description);
+      expect(desc).toMatch(/partial/i);
+      expect(desc).not.toMatch(/facet/i);
+    });
+  });
+
+  describe('typographic double-quote folding (#114)', () => {
+    it('folds typographic double quotes in q and quotes the normalized query in empty and out-of-range notices without adding effectiveQuery', async () => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25, pages: 0 } },
+      });
+      const empty = await runToolContract(locBrowseCollections, {
+        query: ' \u201ccivil war\u201d \u201961 ',
+      });
+      expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('q')).toBe(
+        '"civil war" \u201961',
+      );
+      const emptySc = structured(empty);
+      expect(emptySc).not.toHaveProperty('effectiveQuery');
+      expect(locBrowseCollections.enrichment).not.toHaveProperty('effectiveQuery');
+      expect(String(emptySc.notice)).toContain('No collections matched ""civil war" \u201961".');
+      expect(renderedContentText(empty)).toContain(String(emptySc.notice));
+
+      vi.stubGlobal('fetch', mockFetch('', 404));
+      const oor = await runToolContract(locBrowseCollections, {
+        query: '\u00abbaseball\u00bb',
+        page: 3,
+      });
+      const oorNotice = String(structured(oor).notice);
+      expect(oorNotice).toContain('matching ""baseball"".');
+      expect(renderedContentText(oor)).toContain(oorNotice);
+      expect(String(locBrowseCollections.input.shape.query.description)).toMatch(/double quote/i);
+    });
+  });
+
   // Rate-limit test last — sets module-level rateLimitBlockedUntil
   it('forwards the most specific rate-limit hint on both surfaces: a fresh 429, then the running block (#44)', async () => {
     const fetchSpy = vi.fn().mockResolvedValue(new Response('Too Many Requests', { status: 429 }));

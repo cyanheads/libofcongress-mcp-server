@@ -20,7 +20,9 @@ import {
   BOOK_ITEM_2005567251,
   MANUSCRIPT_ITEM_MAL4356500,
   MANUSCRIPT_ITEM_MM77093930,
+  ORAL_HISTORY_ITEM_2015669156,
   PHOTO_ITEM_2017760320,
+  PHOTO_ITEM_2017762891,
   SCORE_ITEM_AFCREED000001,
 } from '../fixtures/loc-items.js';
 import { MANUSCRIPT_RIGHTS_MM77093930, NEWSPAPER_NOTES_SN83030214 } from '../fixtures/loc-text.js';
@@ -355,6 +357,28 @@ describe('locItemResource', () => {
     ]);
   });
 
+  it('carries fulltext-backed has_transcription, caption, reproduction_numbers, and collections on the wire (#113, #118)', async () => {
+    serveByHost({ 'www.loc.gov': ORAL_HISTORY_ITEM_2015669156 });
+    const oral = await readItemResourceRecord('libofcongress://item/2015669156');
+    expect(oral.resources[1]).toMatchObject({ caption: '1 transcript', has_transcription: true });
+    expect(oral.reproduction_numbers).toEqual([]);
+    expect(oral.collections).toEqual([
+      { slug: 'civil-rights-history-project', title: 'civil rights history project' },
+    ]);
+
+    serveByHost({ 'www.loc.gov': PHOTO_ITEM_2017762891 });
+    const photo = await readItemResourceRecord('libofcongress://item/2017762891');
+    expect(photo.resources.map((r) => r.caption)).toHaveLength(4);
+    expect(photo.resources[0]?.caption).toBe('digital file from original neg.');
+    expect(photo.reproduction_numbers).toHaveLength(5);
+    expect(photo.collections).toEqual([
+      {
+        slug: 'fsa-owi-black-and-white-negatives',
+        title: 'farm security administration/office of war information black-and-white negatives',
+      },
+    ]);
+  });
+
   it('carries contributor_terms beside contributors on the wire, like the tool (#92)', async () => {
     serveByHost({ 'www.loc.gov': PHOTO_ITEM_2017760320 });
 
@@ -479,6 +503,8 @@ describe('locItemResource', () => {
     expect(result.languages).toEqual([]);
     expect(result.locations).toEqual([]);
     expect(result.former_ids).toEqual([]);
+    expect(result.reproduction_numbers).toEqual([]);
+    expect(result.collections).toEqual([]);
     expect(result.original_formats).toEqual([]);
     expect(result.online_formats).toEqual([]);
     expect(result.summary).toBeUndefined();

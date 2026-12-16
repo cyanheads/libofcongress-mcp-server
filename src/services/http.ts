@@ -62,14 +62,21 @@ export const UPSTREAM_UNAVAILABLE = 'upstream_unavailable';
  */
 export async function retryWithinBudget<T>(
   fn: (attempt: RetryAttempt) => Promise<T>,
-  options: { ctx: Context; operation: string; deadlineAt: number; upstream: string },
+  options: {
+    ctx: Context;
+    operation: string;
+    deadlineAt: number;
+    upstream: string;
+    signal?: AbortSignal;
+  },
 ): Promise<T> {
   const { ctx, operation, deadlineAt, upstream } = options;
+  const signal = options.signal ?? ctx.signal;
   try {
     return await withRetry(fn, {
       operation,
       context: ctx,
-      signal: ctx.signal,
+      signal,
       isTransient: isTransientNetworkFault,
       baseDelayMs: RETRY_BASE_DELAY_MS,
       deadlineMs: Math.max(0, deadlineAt - Date.now()),
@@ -82,7 +89,7 @@ export async function retryWithinBudget<T>(
         { cause: error },
       );
     }
-    if (error instanceof McpError || ctx.signal.aborted) throw error;
+    if (error instanceof McpError || signal.aborted) throw error;
     throw serviceUnavailable(
       error instanceof SyntaxError
         ? `${upstream} returned an incomplete or malformed response.`

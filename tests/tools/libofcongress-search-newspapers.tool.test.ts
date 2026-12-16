@@ -23,10 +23,13 @@ import {
 import { initLocApiService } from '@/services/loc-api/loc-api-service.js';
 import {
   BOSTON_THROUGH_1769,
+  FLU_1918_10_18_PARTIAL_EMPTY,
+  INFLUENZA_1918_AFRICAN_AMERICAN_PARTIAL,
   LUSITANIA_1915_FACETS,
   LUSITANIA_1915_GERMAN,
   LUSITANIA_1915_KLINGON_EMPTY,
   TITANIC_1912_04_16,
+  TITANIC_1912_04_16_PARTIAL_FACETS,
   TITANIC_1912_SHORT_TITLE_EMPTY,
   TITANIC_1912_WASHINGTON_STATE,
 } from '../fixtures/loc-newspaper-search.js';
@@ -500,7 +503,7 @@ describe('locSearchNewspapers', () => {
       expect(text.match(/\*\*Languages:\*\*/g)).toHaveLength(2);
     });
 
-    it('requests the facet block when include_facets is true and returns the three facet lists on both surfaces', async () => {
+    it('requests the facet block when include_facets is true and returns the six facet lists on both surfaces', async () => {
       const fetchSpy = mockFetch(LUSITANIA_1915_FACETS);
       vi.stubGlobal('fetch', fetchSpy);
 
@@ -512,14 +515,19 @@ describe('locSearchNewspapers', () => {
       });
 
       expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('at')).toBe(
-        'results,pagination,facets',
+        'results,pagination,facets,options.is_partial',
       );
       const sc = structured(result);
       expect(sc.newspaper_title_facets).toEqual(
         capturedFacet(LUSITANIA_1915_FACETS, 'partof_title'),
       );
       expect(sc.state_facets).toEqual(capturedFacet(LUSITANIA_1915_FACETS, 'location_state'));
+      expect(sc.city_facets).toEqual([]);
+      expect(sc.county_facets).toEqual([]);
       expect(sc.language_facets).toEqual(capturedFacet(LUSITANIA_1915_FACETS, 'language'));
+      expect(sc.ethnic_press_facets).toEqual(
+        capturedFacet(LUSITANIA_1915_FACETS, 'subject_ethnicity'),
+      );
       const rendered = renderedContentText(result);
       expect(rendered).toContain(
         'Top newspaper titles: world war history : daily records and comments as appeared in american and foreign newspapers, 1914-1926 (new york) 1928- (153); evening star (washington, d.c.) 1854-1972 (23); new-york tribune (new york [n.y.]) 1866-1924 (21);',
@@ -539,16 +547,25 @@ describe('locSearchNewspapers', () => {
       const result = await runToolContract(locSearchNewspapers, { query: 'lusitania' });
 
       expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('at')).toBe(
-        'results,pagination',
+        'results,pagination,options.is_partial',
       );
       const sc = structured(result);
-      for (const key of ['newspaper_title_facets', 'state_facets', 'language_facets']) {
+      for (const key of [
+        'newspaper_title_facets',
+        'state_facets',
+        'city_facets',
+        'county_facets',
+        'language_facets',
+        'ethnic_press_facets',
+      ]) {
         expect(sc).not.toHaveProperty(key);
       }
-      expect(contentText(result)).not.toMatch(/Top (newspaper titles|states|languages)/);
+      expect(contentText(result)).not.toMatch(
+        /Top (newspaper titles|states|cities|counties|languages|ethnic press)/,
+      );
     });
 
-    it('returns the three facet lists empty on an out-of-range page', async () => {
+    it('returns the six facet lists empty on an out-of-range page', async () => {
       vi.stubGlobal('fetch', mockFetch(JSON.stringify({ exception: 'not found' }), 404));
 
       const sc = structured(
@@ -564,7 +581,10 @@ describe('locSearchNewspapers', () => {
         pages: 0,
         newspaper_title_facets: [],
         state_facets: [],
+        city_facets: [],
+        county_facets: [],
         language_facets: [],
+        ethnic_press_facets: [],
       });
       expect(String(sc.notice)).toContain('Page 9 is out of range');
     });
@@ -586,7 +606,10 @@ describe('locSearchNewspapers', () => {
         total: 0,
         newspaper_title_facets: [],
         state_facets: [],
+        city_facets: [],
+        county_facets: [],
         language_facets: [],
+        ethnic_press_facets: [],
       });
       expect(sc.notice).toBe(
         'No newspaper pages matched "lusitania" in dates 1915-05-07–1915-05-09 in language "klingon". Try broadening the date range, removing the language filter, or using different keywords. Historical OCR is approximate — variant spellings are common.',
@@ -1208,6 +1231,555 @@ describe('locSearchNewspapers', () => {
     expect(text).toContain(`Recovery: ${hint}`);
     expect(text).toContain('reason invalid_date_range');
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  describe('partial responses (#112), city/county/ethnic_press (#120), and blank state', () => {
+    it('treats options.is_partial: {} as complete without partial flag or notice', async () => {
+      serveByHost({
+        'www.loc.gov': {
+          ...(JSON.parse(makeNewspaperSearchResponse()) as Record<string, unknown>),
+          'options.is_partial': {},
+        },
+      });
+      const result = await runToolContract(locSearchNewspapers, { query: 'fire' });
+      expect(structured(result)).not.toHaveProperty('partial');
+      expect(structured(result)).not.toHaveProperty('notice');
+      expect(contentText(result)).not.toContain('**Partial:**');
+    });
+
+    it('marks partial responses with rows, omits absent facets, and mentions facet counts only when include_facets is true', async () => {
+      serveByHost({
+        'www.loc.gov': JSON.parse(INFLUENZA_1918_AFRICAN_AMERICAN_PARTIAL) as unknown,
+      });
+      const withoutFacets = await runToolContract(locSearchNewspapers, {
+        query: 'influenza',
+        limit: 251,
+      });
+      const scWithout = structured(withoutFacets);
+      expect(scWithout.partial).toBe(true);
+      expect(contentText(withoutFacets).split('\n')[0]).toContain('| **Partial:** true');
+      expect(String(scWithout.notice)).toContain('Requested limit 251 exceeds');
+      expect(String(scWithout.notice)).toContain('lower bounds');
+      expect(String(scWithout.notice)).not.toMatch(/facet/i);
+
+      serveByHost({ 'www.loc.gov': JSON.parse(TITANIC_1912_04_16_PARTIAL_FACETS) as unknown });
+      const withFacets = await runToolContract(locSearchNewspapers, {
+        query: 'titanic',
+        include_facets: true,
+      });
+      const scWith = structured(withFacets);
+      expect(scWith.partial).toBe(true);
+      expect(scWith.city_facets).toEqual([
+        { value: 'augusta', count: 3 },
+        { value: 'missoula', count: 3 },
+        { value: 'hattiesburg', count: 2 },
+        { value: 'lewistown', count: 1 },
+        { value: 'shreveport', count: 1 },
+      ]);
+      expect(scWith).not.toHaveProperty('ethnic_press_facets');
+      expect(String(scWith.notice)).toContain('facet counts');
+      const text = contentText(withFacets);
+      expect(text).toContain('| **Partial:** true');
+      expect(text).toContain('**Top cities:** augusta (3); missoula (3);');
+      expect(text).toContain('**Top counties:** missoula (3); forrest (2);');
+    });
+
+    it('fails captured partial empty response on page 2 with incomplete_results after one request', async () => {
+      const body = JSON.parse(FLU_1918_10_18_PARTIAL_EMPTY) as { pagination: object };
+      const fetchSpy = serveByHost({
+        'www.loc.gov': { ...body, pagination: { ...body.pagination, pages: 0 } },
+      });
+      const result = await runToolContract(locSearchNewspapers, { query: 'flu', page: 2 });
+      expect(wireError(result)).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'incomplete_results', retryable: true },
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['city', { city: 'seattle|tacoma' }],
+      ['city', { city: ' | ' }],
+      ['county', { county: 'king|pierce' }],
+      ['county', { county: '||' }],
+      ['ethnic_press', { ethnic_press: 'german|polish' }],
+      ['ethnic_press', { ethnic_press: '|' }],
+    ])('refuses %s value with "|" before any request', async (field, filter) => {
+      const fetchSpy = vi.fn();
+      vi.stubGlobal('fetch', fetchSpy);
+      const result = await runToolContract(locSearchNewspapers, { query: 'influenza', ...filter });
+      expect(wireError(result)).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'invalid_filter_value', field, retryable: false },
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('sends trimmed city, county, and ethnic_press verbatim and ignores blank or whitespace-only values', async () => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': JSON.parse(INFLUENZA_1918_AFRICAN_AMERICAN_PARTIAL) as unknown,
+      });
+      await runToolContract(locSearchNewspapers, {
+        query: 'influenza',
+        state: '  WA ',
+        city: '  Saint Paul ',
+        county: ' Cook County ',
+        ethnic_press: ' African American ',
+      });
+      expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('fa')).toBe(
+        'location_state:washington|location_city:Saint Paul|location_county:Cook County|subject_ethnicity:African American',
+      );
+
+      const emptyFetch = serveByHost({
+        'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25 } },
+      });
+      const blank = await runToolContract(locSearchNewspapers, {
+        query: 'influenza',
+        state: '   ',
+        city: '   ',
+        county: '',
+        ethnic_press: '  ',
+      });
+      expect(new URL(String(emptyFetch.mock.calls[0]![0])).searchParams.get('fa')).toBeNull();
+      expect(structured(blank).notice).toBe(
+        'No newspaper pages matched "influenza". Try using different keywords. Historical OCR is approximate — variant spellings are common.',
+      );
+    });
+
+    it('renders cities, counties, ethnic_press, and all six facet lists on both surfaces', async () => {
+      const base = JSON.parse(TITANIC_1912_04_16_PARTIAL_FACETS) as {
+        results: object[];
+        facets: object[];
+      };
+      const eth = JSON.parse(INFLUENZA_1918_AFRICAN_AMERICAN_PARTIAL) as { results: object[] };
+      serveByHost({
+        'www.loc.gov': {
+          'options.is_partial': {},
+          results: [eth.results[0], base.results[0]],
+          pagination: { of: 2, perpage: 25 },
+          facets: [
+            ...base.facets,
+            {
+              type: 'subject_ethnicity',
+              title: 'Ethnicity',
+              filters: [{ value: 'african american', count: 2 }],
+            },
+          ],
+        },
+      });
+      const result = await runToolContract(locSearchNewspapers, {
+        query: 'influenza',
+        include_facets: true,
+      });
+      const sc = structured(result);
+      const items = sc.items as Array<Record<string, unknown>>;
+      expect(items[0]).toMatchObject({
+        cities: ['phoenix'],
+        counties: ['maricopa'],
+        ethnic_press: ['african american'],
+      });
+      expect(items[1]?.cities).toEqual(['augusta']);
+      expect(items[1]).not.toHaveProperty('counties');
+      expect(items[1]).not.toHaveProperty('ethnic_press');
+      expect(sc.ethnic_press_facets).toEqual([{ value: 'african american', count: 2 }]);
+      const text = contentText(result);
+      expect(text).toContain('**Top ethnic press:** african american (2)\n');
+      expect(text).toContain('**Cities:** phoenix\n');
+      expect(text).toContain('**Counties:** maricopa\n');
+      expect(text).toContain('**Ethnic press:** african american\n');
+      expect(text.match(/\*\*Counties:\*\*/g)).toHaveLength(1);
+    });
+
+    it.each([
+      [
+        { state: '  wa ', city: '  st. paul ' },
+        'in state "wa" in city "st. paul"',
+        'city_facets',
+        'Try removing the state filter, removing the city filter, or using different keywords.',
+        undefined,
+      ],
+      [
+        { county: 'cook' },
+        'in county "cook"',
+        'county_facets',
+        'Try removing the county filter or using different keywords.',
+        'try "cook county"',
+      ],
+      [
+        { county: 'Cook County', ethnic_press: 'polish' },
+        'in county "Cook County" with ethnic_press "polish"',
+        'county_facets and ethnic_press_facets',
+        'Try removing the county filter, removing the ethnic_press filter, or using different keywords.',
+        'try "Cook"',
+      ],
+    ])(
+      'formats empty-result scope, facet hint, county alternate, and advice for %o',
+      async (filters, scope, facetMention, advice, countyAlt) => {
+        serveByHost({
+          'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25 } },
+        });
+        const result = await runToolContract(locSearchNewspapers, {
+          query: 'influenza',
+          ...filters,
+        });
+        const notice = String(structured(result).notice);
+        expect(notice).toContain(scope);
+        expect(notice).toContain(facetMention);
+        expect(notice).toContain(advice);
+        if (countyAlt) expect(notice).toContain(countyAlt);
+        expect(renderedContentText(result)).toContain(notice);
+      },
+    );
+
+    it('echoes trimmed city, county, and ethnic_press in out-of-range notices and omits blank state', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL) => {
+          if (new URL(String(url)).hostname !== 'www.loc.gov') {
+            throw new Error(`unmocked fetch: ${String(url)}`);
+          }
+          return new Response(JSON.stringify({ exception: 'not found' }), { status: 404 });
+        }),
+      );
+      const result = await runToolContract(locSearchNewspapers, {
+        query: 'influenza',
+        state: '   ',
+        city: 'seattle',
+        county: 'king',
+        ethnic_press: 'german',
+        page: 5,
+      });
+      expect(String(structured(result).notice)).toContain(
+        'Page 5 is out of range for "influenza" in city "seattle" in county "king" with ethnic_press "german".',
+      );
+      expect(String(structured(result).notice)).not.toContain('in state');
+    });
+
+    it('preserves clamp and ceiling notices alongside partial notice and does not suggest "county county"', async () => {
+      serveByHost({
+        'www.loc.gov': {
+          ...(JSON.parse(INFLUENZA_1918_AFRICAN_AMERICAN_PARTIAL) as Record<string, unknown>),
+          pagination: { of: 200_000, perpage: 250, total: 800 },
+        },
+      });
+      const partialRes = await runToolContract(locSearchNewspapers, {
+        query: 'influenza',
+        limit: 251,
+        include_facets: true,
+      });
+      const sc = structured(partialRes);
+      expect(sc.partial).toBe(true);
+      expect(String(sc.notice)).toContain('Requested limit 251 exceeds');
+      expect(String(sc.notice)).toContain('100,000');
+      expect(String(sc.notice)).toContain('facet counts');
+      for (const key of [
+        'newspaper_title_facets',
+        'state_facets',
+        'city_facets',
+        'county_facets',
+        'language_facets',
+        'ethnic_press_facets',
+      ]) {
+        expect(sc).not.toHaveProperty(key);
+      }
+
+      serveByHost({ 'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25 } } });
+      const bareCounty = await runToolContract(locSearchNewspapers, {
+        query: 'influenza',
+        county: 'county',
+      });
+      expect(String(structured(bareCounty).notice)).not.toContain('county county');
+      expect(String(structured(bareCounty).notice)).toContain('county_facets');
+    });
+
+    it('pluralizes facet descriptions and documents the new filters and partial responses', () => {
+      const cityFacet = String(locSearchNewspapers.output.shape.city_facets.description);
+      const countyFacet = String(locSearchNewspapers.output.shape.county_facets.description);
+      const ethFacet = String(locSearchNewspapers.output.shape.ethnic_press_facets.description);
+      expect(cityFacet).toContain('cities');
+      expect(cityFacet).not.toContain('citys');
+      expect(countyFacet).toContain('counties');
+      expect(countyFacet).not.toContain('countys');
+      expect(ethFacet).toContain('ethnic press');
+      expect(cityFacet).toMatch(/partial/i);
+      expect(String(locSearchNewspapers.enrichment?.notice.description)).toMatch(/partial/i);
+      const stateDesc = String(locSearchNewspapers.input.shape.state.description);
+      expect(stateDesc).toContain('city');
+      expect(stateDesc).toContain('county');
+      const cityDesc = String(locSearchNewspapers.input.shape.city.description);
+      expect(cityDesc).toContain('place_of_publication');
+      expect(cityDesc).toContain('saint paul');
+      expect(cityDesc).toContain('state');
+      const countyDesc = String(locSearchNewspapers.input.shape.county.description);
+      expect(countyDesc).toContain('cook');
+      expect(countyDesc).toContain('cook county');
+      expect(String(locSearchNewspapers.input.shape.ethnic_press.description)).toContain(
+        'language',
+      );
+      const when = String(
+        locSearchNewspapers.errors?.find((e) => e.reason === 'invalid_filter_value')?.when,
+      );
+      expect(when).toContain('city');
+      expect(when).toContain('county');
+      expect(when).toContain('ethnic_press');
+    });
+  });
+
+  // #115: bounds/precedence/clamp are tabled in date-range.test.ts; prove wiring, wording, notices, and year-0 scope/advice.
+  describe('year bounds 0–9999 and year-0 scope/advice (#115)', () => {
+    it('keeps date_start and date_end integer schema variants free of min(0)/max(9999) bounds', () => {
+      const schema = z.toJSONSchema(locSearchNewspapers.input, { io: 'input' }) as {
+        properties: Record<
+          string,
+          { anyOf?: Array<{ type?: string; minimum?: number; maximum?: number }> }
+        >;
+      };
+      for (const field of ['date_start', 'date_end']) {
+        const intVariant = schema.properties[field]?.anyOf?.find((v) => v.type === 'integer');
+        expect(intVariant).toBeDefined();
+        expect(intVariant?.minimum).not.toBe(0);
+        expect(intVariant?.maximum).not.toBe(9999);
+      }
+      expect(
+        locSearchNewspapers.input.safeParse({ query: 'fire', date_start: -100, date_end: 19420101 })
+          .success,
+      ).toBe(true);
+    });
+
+    it.each([
+      ['date_start', { date_start: 19420101, date_end: 19421231 }, 19420101],
+      ['date_start', { date_start: 10_000 }, 10_000],
+      ['date_end', { date_start: -100, date_end: 19420101 }, 19420101],
+    ] as const)(
+      'rejects %s > 9999 as invalid_date_range advising YYYY-MM-DD and sends 0 requests',
+      async (field, dates, value) => {
+        const fetchSpy = vi.fn();
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const result = await runToolContract(locSearchNewspapers, { query: 'fire', ...dates });
+
+        const error = wireError(result);
+        expect(error).toMatchObject({
+          code: JsonRpcErrorCode.ValidationError,
+          data: { reason: 'invalid_date_range', retryable: false, field, [field]: value },
+        });
+        const hint = String(error.data?.recovery?.hint);
+        expect(hint).toMatch(/0.{1,4}9999/);
+        expect(hint).toContain('YYYY-MM-DD');
+        const text = contentText(result);
+        expect(text).toContain(`Recovery: ${hint}`);
+        expect(text).toContain('reason invalid_date_range');
+        expect(fetchSpy).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects date_end < 0 as invalid_date_range advising query without mentioning subject', async () => {
+      const fetchSpy = vi.fn();
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const result = await runToolContract(locSearchNewspapers, {
+        query: 'fire',
+        date_start: -100,
+        date_end: -50,
+      });
+
+      const error = wireError(result);
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'invalid_date_range', retryable: false, field: 'date_end', date_end: -50 },
+      });
+      expect(error.message).toContain('BCE');
+      const hint = String(error.data?.recovery?.hint);
+      expect(hint).toContain('query');
+      expect(hint).not.toContain('subject');
+      expect(contentText(result)).toContain(`Recovery: ${hint}`);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('clamps negative date_start to 0000 and discloses it alongside limit-clamp, ceiling, and partial notices', async () => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': {
+          ...(JSON.parse(makeNewspaperSearchResponse()) as Record<string, unknown>),
+          pagination: {
+            of: 200_000,
+            perpage: 250,
+            page: 1,
+            pages: 800,
+            next: 'https://www.loc.gov/newspapers/?sp=2',
+          },
+          'options.is_partial': true,
+        },
+      });
+
+      const result = await runToolContract(locSearchNewspapers, {
+        query: 'fire',
+        date_start: -100,
+        date_end: '1912-04-16',
+        limit: 500,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(sentDates(fetchSpy)).toBe('0000/1912-04-16');
+      const notice = String(structured(result).notice);
+      expect(notice).toContain('-100');
+      expect(notice).toContain('0000');
+      expect(notice).toContain('500');
+      expect(notice).toContain('100,000');
+      expect(notice).toContain('partial');
+      expect(renderedContentText(result)).toContain(notice);
+    });
+
+    it('composes negative date_start clamp notice with empty-result and out-of-range notices', async () => {
+      serveByHost({
+        'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25, page: 1, pages: 0 } },
+      });
+      const empty = await runToolContract(locSearchNewspapers, {
+        query: 'fire',
+        date_start: -100,
+        date_end: 0,
+      });
+      const emptyNotice = String(structured(empty).notice);
+      expect(emptyNotice).toContain('0000');
+      expect(emptyNotice).toContain('No newspaper pages matched "fire" in dates -100–0.');
+      expect(renderedContentText(empty)).toContain(emptyNotice);
+
+      const oorFetch = vi.fn(async (url: string | URL) => {
+        if (new URL(String(url)).hostname !== 'www.loc.gov') {
+          throw new Error(`unmocked fetch: ${String(url)}`);
+        }
+        return new Response('Not Found', { status: 404 });
+      });
+      vi.stubGlobal('fetch', oorFetch);
+      const oor = await runToolContract(locSearchNewspapers, {
+        query: 'fire',
+        date_start: -50,
+        page: 5,
+      });
+      expect(sentDates(oorFetch)).toBe(`0000/${new Date().getFullYear()}`);
+      const oorNotice = String(structured(oor).notice);
+      expect(oorNotice).toContain('0000');
+      expect(oorNotice).toContain('Page 5 is out of range for "fire" in dates -50–.');
+      expect(renderedContentText(oor)).toContain(oorNotice);
+    });
+
+    it.each([
+      [{ date_start: 0, date_end: 0 }, '0/0', 'in dates 0–0.', true],
+      [{ date_start: 0 }, `0/${new Date().getFullYear()}`, 'in dates 0–.', true],
+      [{ date_end: 0 }, '0000/0', 'in dates –0.', true],
+      [{ date_start: 0, date_end: '' }, `0/${new Date().getFullYear()}`, 'in dates 0–.', true],
+      [{ date_start: '', date_end: 0 }, '0000/0', 'in dates –0.', true],
+      [{ date_start: '', date_end: '' }, null, 'matched "fire".', false],
+    ] as const)(
+      'handles year 0 and blank strings for %o in empty-result scope and advice',
+      async (dates, sent, expectedFragment, hasAdvice) => {
+        const fetchSpy = serveByHost({
+          'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25, page: 1, pages: 0 } },
+        });
+        const result = await runToolContract(locSearchNewspapers, { query: 'fire', ...dates });
+
+        expect(sentDates(fetchSpy)).toBe(sent);
+        const notice = String(structured(result).notice);
+        expect(notice).toContain(expectedFragment);
+        expect(notice).not.toContain('BCE');
+        expect(notice.includes('broadening the date range')).toBe(hasAdvice);
+        if (!hasAdvice) expect(notice).not.toContain('in dates');
+        expect(renderedContentText(result)).toContain(notice);
+      },
+    );
+
+    it('preserves year 0 in out-of-range scope', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL) => {
+          if (new URL(String(url)).hostname !== 'www.loc.gov') {
+            throw new Error(`unmocked fetch: ${String(url)}`);
+          }
+          return new Response('Not Found', { status: 404 });
+        }),
+      );
+      const result = await runToolContract(locSearchNewspapers, {
+        query: 'fire',
+        date_start: 0,
+        date_end: 0,
+        page: 2,
+      });
+      const notice = String(structured(result).notice);
+      expect(notice).toContain('Page 2 is out of range for "fire" in dates 0–0.');
+      expect(renderedContentText(result)).toContain(notice);
+    });
+
+    it('documents 0–9999 bounds and BCE handling on input, enrichment.notice, and invalid_date_range', () => {
+      expect(String(locSearchNewspapers.input.shape.date_start.description)).toMatch(
+        /0–9999.*0000/,
+      );
+      expect(String(locSearchNewspapers.input.shape.date_end.description)).toMatch(/0–9999.*query/);
+      expect(String(locSearchNewspapers.input.shape.date_end.description)).not.toContain('subject');
+      expect(String(locSearchNewspapers.enrichment?.notice.description)).toContain('0000');
+      const entry = locSearchNewspapers.errors?.find((e) => e.reason === 'invalid_date_range');
+      expect(entry?.when).toContain('9999');
+      expect(entry?.when).toContain('BCE');
+      expect(entry?.recovery).toContain('0 to 9999');
+      expect(entry?.recovery).not.toContain('subject');
+    });
+  });
+
+  describe('typographic double-quote folding (#114)', () => {
+    it('folds typographic double quotes in q, effectiveQuery, and empty/out-of-range/ceiling notices while leaving filters and apostrophes/dashes intact', async () => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25, pages: 0 } },
+      });
+      const empty = await runToolContract(locSearchNewspapers, {
+        query: '\u201cthe titanic\u201d \u201912 1912\u20131913',
+        newspaper_title: 'the \u201cstar\u201d',
+        city: '\u201cseattle\u201d',
+        county: '\u201cking\u201d',
+        ethnic_press: '\u201cgerman\u201d',
+      });
+      const params = new URL(String(fetchSpy.mock.calls[0]![0])).searchParams;
+      expect(params.get('q')).toBe('"the titanic" \u201912 1912\u20131913');
+      expect(params.get('fa')).toBe(
+        'location_city:\u201cseattle\u201d|location_county:\u201cking\u201d|partof_title:the \u201cstar\u201d|subject_ethnicity:\u201cgerman\u201d',
+      );
+      const emptySc = structured(empty);
+      expect(emptySc.effectiveQuery).toBe('"the titanic" \u201912 1912\u20131913');
+      expect(String(emptySc.notice)).toContain(
+        'No newspaper pages matched ""the titanic" \u201912 1912\u20131913"',
+      );
+      expect(renderedContentText(empty)).toContain(String(emptySc.notice));
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL) => {
+          if (new URL(String(url)).hostname !== 'www.loc.gov') throw new Error('unexpected host');
+          return new Response('Not Found', { status: 404 });
+        }),
+      );
+      const oor = await runToolContract(locSearchNewspapers, {
+        query: '\u00abtitanic\u00bb',
+        page: 2,
+      });
+      expect(structured(oor).effectiveQuery).toBe('"titanic"');
+      expect(String(structured(oor).notice)).toContain('Page 2 is out of range for ""titanic""');
+      expect(renderedContentText(oor)).toContain(String(structured(oor).notice));
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL) => {
+          if (new URL(String(url)).hostname !== 'www.loc.gov') throw new Error('unexpected host');
+          return new Response('Bad Request', { status: 400 });
+        }),
+      );
+      const ceiling = await runToolContract(locSearchNewspapers, {
+        query: '\u201etitanic\u201c',
+        page: 5000,
+      });
+      expect(String(structured(ceiling).notice)).toContain('for query ""titanic""');
+      expect(renderedContentText(ceiling)).toContain(String(structured(ceiling).notice));
+      expect(String(locSearchNewspapers.input.shape.query.description)).toMatch(/double quote/i);
+      expect(String(locSearchNewspapers.enrichment?.effectiveQuery.description)).toMatch(
+        /double quote/i,
+      );
+    });
   });
 
   // Rate-limit test last — sets module-level rateLimitBlockedUntil

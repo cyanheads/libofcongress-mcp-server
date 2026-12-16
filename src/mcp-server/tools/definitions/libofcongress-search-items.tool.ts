@@ -5,11 +5,21 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { noticeWriter, pageSizeClampNotice, renderNotice } from '@/mcp-server/tools/notices.js';
+import {
+  bceStartClampNotice,
+  noticeWriter,
+  pageSizeClampNotice,
+  partialResultsNotice,
+  renderNotice,
+} from '@/mcp-server/tools/notices.js';
 import { inlineText, lineText } from '@/mcp-server/tools/render-text.js';
 import { resolveDateRange, yearBound } from '@/services/loc-api/date-range.js';
 import { getLocApiService, LOC_MAX_PAGE_SIZE } from '@/services/loc-api/loc-api-service.js';
-import { subjectFacetTerms } from '@/services/loc-api/subject-terms.js';
+import { foldDoubleQuotes } from '@/services/loc-api/loc-text.js';
+import {
+  alternateAbbreviatedPlaceTerms,
+  subjectFacetTerms,
+} from '@/services/loc-api/subject-terms.js';
 import { limitExceeded, pageLimitFor } from '@/services/page-limit.js';
 
 /** `note`, when given, closes the description: what this facet's values mean beyond the filter. */
@@ -25,7 +35,7 @@ const facetList = (kind: string, note?: string) =>
     )
     .optional()
     .describe(
-      `LOC's top ${kind} terms across every item matching this search (up to 10), most frequent first. Pass a value as the ${kind} filter to narrow the search. Present only when include_facets is true; empty when LOC reports none.${note ? ` ${note}` : ''}`,
+      `LOC's top ${kind} terms across every item matching this search (up to 10), most frequent first. Pass a value as the ${kind} filter to narrow the search. Present only when include_facets is true; empty when LOC reports none on a complete or out-of-range response, and omitted when LOC drops the facet on a partial response (partial: true).${note ? ` ${note}` : ''}`,
     );
 
 const TOOL_NAME = 'libofcongress_search_items';
@@ -33,7 +43,7 @@ const TOOL_NAME = 'libofcongress_search_items';
 export const locSearchItems = tool(TOOL_NAME, {
   title: 'Search LOC Items',
   description:
-    'Search the Library of Congress digital collections by keyword. Optionally filter by material format (photos, maps, newspapers, audio, etc.), date range, subject heading, geographic location, or contributor (a creator, photographer, author, or other credited name), or scope the search to a single curated collection with collection_slug. Returns item summaries with titles, dates, descriptions, LOC IDs, format tags, and the contributors LOC credits. Each result carries is_item: pass the id of a result where is_item is true to libofcongress_get_item for full metadata. Non-item resources include collections, exhibit and research-guide pages, newspaper pages, catalog.loc.gov records, and hdl.loc.gov finding aids. When page_url is present, pass it to libofcongress_get_newspaper_page, optionally using the search query as match; its item_id identifies the issue. A link_notice warns that a retired catalog URL no longer opens its record; otherwise follow a non-item url. Use libofcongress_search_subjects to find an LCSH heading for the subject filter. Set include_facets for subject_facets, location_facets, contributor_facets, format_facets, and date_facets. Format and date are separate distributions. Counts can overlap.',
+    'Search the Library of Congress digital collections by keyword. Optionally filter by material format (photos, maps, newspapers, audio, etc.), date range, subject heading, geographic location, or contributor (a creator, photographer, author, or other credited name), or scope the search to a single curated collection with collection_slug. Returns item summaries with titles, dates, descriptions, LOC IDs, format tags, the contributors LOC credits, and (when available on items) page_total. Each result carries is_item: pass the id of a result where is_item is true to libofcongress_get_item for full metadata. Non-item resources include collections, exhibit and research-guide pages, newspaper pages, catalog.loc.gov records, and hdl.loc.gov finding aids. When page_url is present, pass it to libofcongress_get_newspaper_page, optionally using the search query as match; its item_id identifies the issue. A link_notice warns that a retired catalog URL no longer opens its record; otherwise follow a non-item url. Use libofcongress_search_subjects to find an LCSH heading for the subject filter. Set include_facets for subject_facets, location_facets, contributor_facets, format_facets, and date_facets. Format and date are separate distributions. Counts can overlap.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   inputAliases: { q: 'query', keyword: 'query', keywords: 'query' },
   input: z.object({
@@ -42,7 +52,7 @@ export const locSearchItems = tool(TOOL_NAME, {
       .trim()
       .min(1)
       .describe(
-        'Full-text search across metadata and available descriptive text. Use "*" to match all records within the applied filters; relevance order can differ from a queryless LOC browse.',
+        'Full-text search across metadata and available descriptive text. Typographic double quotes (e.g., curly quotes, guillemets) are folded to ASCII `"` for phrase searches; apostrophes and dashes stay as given. Use "*" to match all records within the applied filters; relevance order can differ from a queryless LOC browse.',
       ),
     sort: z
       .enum(['relevance', 'date', 'date_desc'])
@@ -60,19 +70,21 @@ export const locSearchItems = tool(TOOL_NAME, {
       .number()
       .int()
       .optional()
-      .describe('Start year for date filter, inclusive (e.g., 1920). Omit for no lower bound.'),
+      .describe(
+        'Start year for date filter, inclusive (integer 0–9999, e.g., 1920; values above 9999 fail as invalid_date_range). Values below 0 (BCE) are sent as 0000 with a notice, since LOC cannot filter BCE years. Omit for no lower bound.',
+      ),
     date_end: z
       .number()
       .int()
       .optional()
       .describe(
-        'End year for date filter, inclusive (e.g., 1930). Omit to run through the current year.',
+        'End year for date filter, inclusive (integer 0–9999, e.g., 1930). Values outside 0–9999 (including negative BCE years) fail as invalid_date_range; put BCE periods in query or subject instead. Omit to run through the current year.',
       ),
     subject: z
       .string()
       .optional()
       .describe(
-        'Subject filter: an LCSH heading from libofcongress_search_subjects (e.g., "World War, 1939-1945", "United States--History--Civil War, 1861-1865") or a subject term from subject_facets (include_facets) or libofcongress_get_item subject_terms (e.g., "world war"). LOC indexes headings by their parts, so the value is split at "--" into lowercase terms with dates dropped, and an item must carry every term.',
+        'Subject filter: an LCSH heading from libofcongress_search_subjects (e.g., "World War, 1939-1945", "United States--History--Civil War, 1861-1865") or a subject term from subject_facets (include_facets) or libofcongress_get_item subject_terms (e.g., "world war"). LOC indexes headings by their parts, so typographic dashes are folded first (em dashes and spaced en dashes to "--", other dashes to "-"; spaced ASCII "-" stays intact), the value is split at "--" into lowercase terms with dates dropped, and an item must carry every term. Curly right apostrophes (\u2019) are sent unchanged with a notice naming the straight-apostrophe form because LOC indexes both separately. Headings ending in an abbreviated place (e.g., "Pa.") can split items across dotted and undotted forms; a notice names the alternate form to search separately.',
       ),
     location: z
       .string()
@@ -96,7 +108,7 @@ export const locSearchItems = tool(TOOL_NAME, {
       .string()
       .optional()
       .describe(
-        'Scope the search to one curated collection. Copy the slug from libofcongress_browse_collections (e.g., "aaron-copland"). You cannot infer it from the collection title. The values "." and ".." are invalid. Combine with format to filter material type. Use query "*" to browse every matching record. Omit to search all of LOC.',
+        'Scope the search to one curated collection. Copy the slug from libofcongress_browse_collections or libofcongress_get_item collections[].slug (e.g., "aaron-copland"). You cannot infer it from the collection title. The values "." and ".." are invalid. Combine with format to filter material type. Use query "*" to browse every matching record. Omit to search all of LOC.',
       ),
     limit: z
       .number()
@@ -140,6 +152,14 @@ export const locSearchItems = tool(TOOL_NAME, {
               .describe(
                 'True when this result is a catalog item whose id resolves through libofcongress_get_item, including records LOC links by an lccn.loc.gov permalink. False for collections, exhibits, research guides, newspaper pages, catalog.loc.gov records, hdl.loc.gov finding aids, and other non-item results, which have no get_item record. Use page_url for newspaper pages, heed link_notice for retired links, and otherwise follow url. Always present on every result.',
               ),
+            page_total: z
+              .number()
+              .int()
+              .min(0)
+              .optional()
+              .describe(
+                "Total pages across the item's URL-bearing resources, matching libofcongress_get_item's page_total (alternate scans of one photo and URL-bearing parts of a recording each count). Present only when is_item is true and every URL-bearing resource supplies a valid count; absent for non-items or when unavailable.",
+              ),
             contributor_terms: z
               .array(z.string())
               .optional()
@@ -179,6 +199,12 @@ export const locSearchItems = tool(TOOL_NAME, {
       .describe(
         "True when a retrievable next page follows this one. Never promises a page past LOC's ~100,000-item retrieval ceiling.",
       ),
+    partial: z
+      .literal(true)
+      .optional()
+      .describe(
+        'Present and true only when LOC returned a partial response because some search shards timed out. Absent when complete.',
+      ),
     subject_facets: facetList('subject'),
     location_facets: facetList('location'),
     contributor_facets: facetList(
@@ -200,7 +226,7 @@ export const locSearchItems = tool(TOOL_NAME, {
       )
       .optional()
       .describe(
-        'Original formats in LOC order when include_facets is true. Empty when LOC reports none.',
+        'Original formats in LOC order when include_facets is true. Empty when LOC reports none on a complete or out-of-range response; omitted when LOC drops the facet on a partial response (partial: true).',
       ),
     date_facets: z
       .array(
@@ -223,7 +249,7 @@ export const locSearchItems = tool(TOOL_NAME, {
       )
       .optional()
       .describe(
-        'Date bands in LOC order when include_facets is true. Empty when LOC reports none.',
+        'Date bands in LOC order when include_facets is true. Empty when LOC reports none on a complete or out-of-range response; omitted when LOC drops the facet or sends only grouping headers on a partial response (partial: true).',
       ),
   }),
 
@@ -234,7 +260,11 @@ export const locSearchItems = tool(TOOL_NAME, {
     effectiveSort: z
       .enum(['relevance', 'date', 'date_desc'])
       .describe('Applied LOC result order, including empty and out-of-range pages.'),
-    effectiveQuery: z.string().describe('The query as submitted to the LOC API, after trimming.'),
+    effectiveQuery: z
+      .string()
+      .describe(
+        'The query as submitted to the LOC API, after trimming and folding typographic double quotes to ASCII `"`.',
+      ),
     effectiveCollectionSlug: z
       .string()
       .optional()
@@ -262,7 +292,7 @@ export const locSearchItems = tool(TOOL_NAME, {
       .string()
       .optional()
       .describe(
-        'Recovery hint when results are empty or a page is out of range — echoes applied filters, subject terms, location, and contributor included, and suggests how to broaden — plus disclosure of a capped limit or of the retrieval ceiling. Absent on ordinary result pages.',
+        'Recovery hint when results are empty or a page is out of range — echoes applied filters, subject terms, location, and contributor included, and suggests how to broaden — plus disclosure of a capped limit, a negative date_start clamped to 0000, a straight-apostrophe alternate when subject contains a curly apostrophe (\u2019), an alternate abbreviated-place subject form when LOC splits items across dotted and undotted endings, the retrieval ceiling, or a partial response (total and pages as lower bounds, possible missing rows, has_next: false not proving the end, and incomplete or omitted facets when include_facets is true). Absent on ordinary complete result pages.',
       ),
   },
 
@@ -279,9 +309,9 @@ export const locSearchItems = tool(TOOL_NAME, {
       reason: 'invalid_date_range',
       code: JsonRpcErrorCode.ValidationError,
       retryable: false,
-      when: 'date_start is later than date_end, or date_start is given alone and is later than the current year.',
+      when: 'date_start or date_end is above 9999, date_end is below 0 (BCE), date_start is later than date_end, or date_start is given alone and is later than the current year.',
       recovery:
-        'Put the earlier year in date_start and the later one in date_end, and keep a date_start given alone no later than the current year. Omit a bound to leave that side of the range open.',
+        'Use integer years from 0 to 9999 (put BCE periods in query or subject), put the earlier year in date_start and the later one in date_end, and keep a date_start given alone no later than the current year. Omit a bound to leave that side of the range open.',
     },
     {
       reason: 'invalid_filter_value',
@@ -306,14 +336,15 @@ export const locSearchItems = tool(TOOL_NAME, {
       code: JsonRpcErrorCode.ValidationError,
       retryable: false,
       when: 'collection_slug is "." or ".." after trimming.',
-      recovery: 'Copy a slug from libofcongress_browse_collections into collection_slug.',
+      recovery:
+        'Copy a slug from libofcongress_browse_collections or a libofcongress_get_item collections entry into collection_slug.',
     },
     {
       reason: 'collection_not_found',
       code: JsonRpcErrorCode.NotFound,
       when: 'collection_slug does not resolve to a LOC collection. Reported on page 1; a later page gets the out-of-range notice, since LOC answers both cases the same way there.',
       recovery:
-        'Call libofcongress_browse_collections and pass a slug exactly as returned; slugs are not derivable from the collection title.',
+        'Call libofcongress_browse_collections or read a slug from libofcongress_get_item collections and pass it exactly as returned; slugs are not derivable from the collection title.',
     },
     {
       reason: 'rate_limit_exceeded',
@@ -340,6 +371,15 @@ export const locSearchItems = tool(TOOL_NAME, {
         'Retry this call once, unchanged; a repeat of a slow request can return faster. If it times out again, narrow the search: add a format, subject, or location filter, or a tighter date_start/date_end range, then retry. If a narrow search also times out, retry in a few minutes.',
     },
     {
+      reason: 'incomplete_results',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      retryable: true,
+      thrownBy: 'service',
+      when: 'The Library of Congress returned a partial response with no rows because some search shards timed out.',
+      recovery:
+        'Retry the same call once. If it still fails, narrow the query or lower limit. If that also fails, wait a few minutes before retrying.',
+    },
+    {
       reason: 'upstream_unavailable',
       code: JsonRpcErrorCode.ServiceUnavailable,
       thrownBy: 'service',
@@ -357,12 +397,13 @@ export const locSearchItems = tool(TOOL_NAME, {
         field: 'collection_slug',
       });
     }
+    const query = foldDoubleQuotes(input.query);
     const subjectTerms = input.subject?.trim() ? subjectFacetTerms(input.subject) : undefined;
     const location = input.location?.trim() || undefined;
     const contributor = input.contributor?.trim() || undefined;
 
     ctx.log.info(TOOL_NAME, {
-      query: input.query,
+      query,
       format: input.format,
       collectionSlug,
       page: input.page,
@@ -372,7 +413,18 @@ export const locSearchItems = tool(TOOL_NAME, {
       input.date_start === undefined ? undefined : yearBound(input.date_start),
       input.date_end === undefined ? undefined : yearBound(input.date_end),
     );
-    if (!range.ok) throw ctx.fail('invalid_date_range', range.message, range.data);
+    if (!range.ok) {
+      const hint =
+        range.problem === 'year_above_max'
+          ? 'Use an integer year (0–9999) instead of a combined date integer, or omit the bound to leave that side of the range open.'
+          : range.problem === 'end_before_zero'
+            ? 'Remove date_end or set it to 0 or later, and put the BCE period in query or subject instead.'
+            : undefined;
+      throw ctx.fail('invalid_date_range', range.message, {
+        ...range.data,
+        ...(hint !== undefined && { recovery: { hint } }),
+      });
+    }
 
     const effectiveLimit = pageLimitFor(ctx, TOOL_NAME, input.limit, LOC_MAX_PAGE_SIZE);
     const svc = getLocApiService();
@@ -380,7 +432,7 @@ export const locSearchItems = tool(TOOL_NAME, {
     try {
       result = await svc.search(
         {
-          query: input.query,
+          query,
           sort: input.sort,
           ...(input.format !== undefined && { format: input.format }),
           ...(collectionSlug !== undefined && { collectionSlug }),
@@ -431,15 +483,17 @@ export const locSearchItems = tool(TOOL_NAME, {
 
     const { total, page, pages, hasNext, ceilingReached } = result.pagination;
     const facets = result.facets && {
-      subject_facets: result.facets.subject,
-      location_facets: result.facets.location,
-      contributor_facets: result.facets.contributor,
-      format_facets: result.facets.format,
-      date_facets: result.facets.date,
+      ...(result.facets.subject !== undefined && { subject_facets: result.facets.subject }),
+      ...(result.facets.location !== undefined && { location_facets: result.facets.location }),
+      ...(result.facets.contributor !== undefined && {
+        contributor_facets: result.facets.contributor,
+      }),
+      ...(result.facets.format !== undefined && { format_facets: result.facets.format }),
+      ...(result.facets.date !== undefined && { date_facets: result.facets.date }),
     };
     const addNotice = noticeWriter(ctx);
 
-    ctx.enrich.echo(input.query);
+    ctx.enrich.echo(query);
     ctx.enrich({ effectiveSort: input.sort });
     if (collectionSlug !== undefined) ctx.enrich({ effectiveCollectionSlug: collectionSlug });
     if (subjectTerms !== undefined) ctx.enrich({ effectiveSubjectTerms: subjectTerms });
@@ -453,12 +507,47 @@ export const locSearchItems = tool(TOOL_NAME, {
         pageSizeClampNotice(input.limit, effectiveLimit, page, result.items.length > 0 && hasNext),
       );
     }
+    if (range.clampedStart && input.date_start !== undefined) {
+      addNotice(bceStartClampNotice(input.date_start));
+    }
+    if (subjectTerms !== undefined) {
+      const multiTermNote =
+        subjectTerms.length > 1
+          ? ' Pair any alternate with your other subject terms joined with "--".'
+          : '';
+      const apostropheAlts = [
+        ...new Set(
+          subjectTerms
+            .filter((term) => term.includes('\u2019'))
+            .map((term) => term.replaceAll('\u2019', "'")),
+        ),
+      ];
+      if (apostropheAlts.length > 0) {
+        const formatted = apostropheAlts.map((term) => `"${term}"`).join('; ');
+        addNotice(
+          (apostropheAlts.length === 1
+            ? `LOC indexes curly (\u2019) and straight (') apostrophes separately in subject filters; the curly apostrophe was sent unchanged. Also search ${formatted} separately to check the straight-apostrophe form.`
+            : `LOC indexes curly (\u2019) and straight (') apostrophes separately in subject filters; the curly apostrophe was sent unchanged. Also search each straight-apostrophe form separately: ${formatted}.`) +
+            multiTermNote,
+        );
+      }
+      const placeAlts = alternateAbbreviatedPlaceTerms(subjectTerms);
+      if (placeAlts.length > 0) {
+        const formatted = placeAlts.map((term) => `"${term}"`).join('; ');
+        addNotice(
+          (placeAlts.length === 1
+            ? `LOC files some abbreviated-place subject items with the trailing period and others without it. Search ${formatted} separately (LOC ANDs subject filters); a few items carry both.`
+            : `LOC files some abbreviated-place subject items with the trailing period and others without it. Search each alternate form separately (LOC ANDs subject filters): ${formatted}; a few items carry both.`) +
+            multiTermNote,
+        );
+      }
+    }
 
     if (result.items.length === 0) {
       const scope =
         (input.format ? ` with format "${input.format}"` : '') +
         (collectionSlug ? ` in collection "${collectionSlug}"` : '') +
-        (input.date_start || input.date_end
+        (input.date_start !== undefined || input.date_end !== undefined
           ? ` in dates ${input.date_start ?? ''}–${input.date_end ?? ''}`
           : '') +
         (subjectTerms
@@ -471,8 +560,8 @@ export const locSearchItems = tool(TOOL_NAME, {
       if (pages === 0 && page > 1) {
         addNotice(
           ceilingReached
-            ? `Page ${page} is past LOC's ~100,000-item retrieval ceiling for query "${input.query}" — LOC serves nothing that deep, however few items match. Re-run with page 1 to see the real total and page count; if the target items lie past the first 100,000, narrow the search with a date range (date_start/date_end), subject, or location.`
-            : `Page ${page} is out of range for "${input.query}"${scope}. Re-run with page 1 to see the total match count and page count, then request a page within that range.` +
+            ? `Page ${page} is past LOC's ~100,000-item retrieval ceiling for query "${query}" — LOC serves nothing that deep, however few items match. Re-run with page 1 to see the real total and page count; if the target items lie past the first 100,000, narrow the search with a date range (date_start/date_end), subject, or location.`
+            : `Page ${page} is out of range for "${query}"${scope}. Re-run with page 1 to see the total match count and page count, then request a page within that range.` +
                 (collectionSlug
                   ? ' Page 1 also checks the slug: an unknown collection fails there with collection_not_found.'
                   : ''),
@@ -491,8 +580,8 @@ export const locSearchItems = tool(TOOL_NAME, {
         : '';
       addNotice(
         subjectTerms
-          ? `No items matched "${input.query}"${scope}. Every subject term must match; drop one${otherFilters ? `, or the ${otherFilters},` : ''} to widen the search. Also try broadening the query, widening the date range, or running libofcongress_search_subjects to find the subject heading.${contributorHint}`
-          : `No items matched "${input.query}"${scope}. Try broadening the query, widening the date range, or running libofcongress_search_subjects to find the exact subject heading.${contributorHint}`,
+          ? `No items matched "${query}"${scope}. Every subject term must match; drop one${otherFilters ? `, or the ${otherFilters},` : ''} to widen the search. Also try broadening the query, widening the date range, or running libofcongress_search_subjects to find the subject heading.${contributorHint}`
+          : `No items matched "${query}"${scope}. Try broadening the query, widening the date range, or running libofcongress_search_subjects to find the exact subject heading.${contributorHint}`,
       );
       ctx.enrich.total(0);
       return { items: [], total: 0, page, pages: 0, has_next: false, ...facets };
@@ -509,12 +598,15 @@ export const locSearchItems = tool(TOOL_NAME, {
       );
     }
 
+    if (result.partial) addNotice(partialResultsNotice(input.include_facets));
+
     return {
       items: result.items,
       total,
       page,
       pages,
       has_next: hasNext,
+      ...(result.partial && { partial: true as const }),
       ...facets,
     };
   },
@@ -522,7 +614,7 @@ export const locSearchItems = tool(TOOL_NAME, {
   format: (result) => {
     const lines: string[] = [];
     lines.push(
-      `**Total:** ${result.total} | **Page:** ${result.page} of ${result.pages} | **has_next:** ${result.has_next}`,
+      `**Total:** ${result.total} | **Page:** ${result.page} of ${result.pages} | **has_next:** ${result.has_next}${result.partial ? ' | **Partial:** true' : ''}`,
     );
     // Facet values can carry commas, so entries join with "; ".
     for (const [label, values] of [
@@ -574,6 +666,7 @@ export const locSearchItems = tool(TOOL_NAME, {
         );
       if (item.date) lines.push(`**Date:** ${inlineText(item.date)}`);
       if (item.format) lines.push(`**Format:** ${inlineText(item.format)}`);
+      if (item.page_total !== undefined) lines.push(`**Pages:** ${item.page_total}`);
       // A term can hold a comma or "; " ("louisiana state university; baton rouge, la") and never
       // "|", LOC's separator between filters, so entries join with " | " and each stays whole.
       if (item.contributor_terms)

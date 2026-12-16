@@ -3,6 +3,7 @@
  * @module tests/tools/libofcongress-search-items.tool.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { config } from '@cyanheads/mcp-ts-core/config';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
@@ -19,8 +20,10 @@ import { subjectFacetTerms } from '@/services/loc-api/subject-terms.js';
 import {
   COBB_PHOTO_SEARCH,
   CODED_DATE_SEARCH,
+  COSMOS_000107_SEARCH,
   IDENTITY_SHAPES_SEARCH,
   LINCOLN_GETTYSBURG_1863_SEARCH,
+  SANBORN_09294_SEARCH,
 } from '../fixtures/loc-items.js';
 import { LANGE_PHOTOS_1936_SEARCH, POSTERS_PHOTOS_SEARCH } from '../fixtures/loc-subjects.js';
 import { JAZZ_ENTITY_ROWS } from '../fixtures/loc-text.js';
@@ -1434,7 +1437,7 @@ describe('locSearchItems', () => {
       });
 
       expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('at')).toBe(
-        'results,pagination,facets',
+        'results,pagination,facets,options.is_partial',
       );
     });
 
@@ -1493,7 +1496,7 @@ describe('locSearchItems', () => {
       const result = await runToolContract(locSearchItems, { query: 'posters', format: 'photo' });
 
       expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('at')).toBe(
-        'results,pagination',
+        'results,pagination,options.is_partial',
       );
       const sc = structured(result);
       expect(sc).not.toHaveProperty('subject_facets');
@@ -1824,6 +1827,585 @@ describe('locSearchItems', () => {
       expect(locSearchItems.errors?.find((e) => e.reason === 'invalid_filter_value')?.when).toMatch(
         /contributor/,
       );
+    });
+  });
+
+  describe('partial search responses (#112)', () => {
+    const row = {
+      id: 'https://www.loc.gov/item/2009632251/',
+      title: 'Test Photo',
+      url: 'https://www.loc.gov/item/2009632251/',
+    };
+
+    it('treats options.is_partial: {} as complete with no partial flag or notice', async () => {
+      serveByHost({
+        'www.loc.gov': {
+          'options.is_partial': {},
+          results: [row],
+          pagination: { of: 1, perpage: 25, pages: 1 },
+        },
+      });
+      const result = await runToolContract(locSearchItems, { query: 'photo' });
+      const sc = structured(result);
+      expect(sc).not.toHaveProperty('partial');
+      expect(sc).not.toHaveProperty('notice');
+      expect(contentText(result)).not.toContain('**Partial:**');
+    });
+
+    it('marks partial responses with rows, omits facet counts when include_facets is false, and preserves clamp/ceiling notices', async () => {
+      serveByHost({
+        'www.loc.gov': {
+          'options.is_partial': true,
+          results: [row],
+          pagination: { of: 200_000, perpage: 250, total: 800 },
+        },
+      });
+      const result = await runToolContract(locSearchItems, { query: 'photo', limit: 251 });
+      const sc = structured(result);
+      expect(sc.partial).toBe(true);
+      expect(contentText(result).split('\n')[0]).toContain('| **Partial:** true');
+      const notice = String(sc.notice);
+      expect(notice).toContain('Requested limit 251 exceeds');
+      expect(notice).toContain('100,000');
+      expect(notice).toContain('lower bounds');
+      expect(notice).toContain('has_next: false');
+      expect(notice).not.toMatch(/facet/i);
+      expect(renderedContentText(result)).toContain('has_next: false');
+    });
+
+    it('mentions facet counts and omits missing and grouping-only facets when include_facets is true on a partial response', async () => {
+      serveByHost({
+        'www.loc.gov': {
+          'options.is_partial': true,
+          results: [row],
+          pagination: { of: 2, perpage: 25 },
+          facets: [
+            { type: 'subject', filters: [{ value: 'jazz', count: 2 }] },
+            {
+              type: 'dates',
+              filters: [{ value: 'MONTH', count: 0, on: null, title: '1920/1920' }],
+            },
+          ],
+        },
+      });
+      const result = await runToolContract(locSearchItems, {
+        query: 'jazz',
+        include_facets: true,
+      });
+      const sc = structured(result);
+      expect(sc.partial).toBe(true);
+      expect(sc.subject_facets).toEqual([{ value: 'jazz', count: 2 }]);
+      expect(sc).not.toHaveProperty('location_facets');
+      expect(sc).not.toHaveProperty('contributor_facets');
+      expect(sc).not.toHaveProperty('format_facets');
+      expect(sc).not.toHaveProperty('date_facets');
+      expect(String(sc.notice)).toContain('facet counts');
+      const text = contentText(result);
+      expect(text).toContain('| **Partial:** true');
+      expect(text).toContain('**Top subjects:** jazz (2)');
+    });
+
+    it('documents partial responses on facets, enrichment.notice, and incomplete_results contract', () => {
+      expect(String(locSearchItems.output.shape.subject_facets.description)).toMatch(/partial/i);
+      expect(String(locSearchItems.output.shape.format_facets.description)).toMatch(/partial/i);
+      expect(String(locSearchItems.output.shape.date_facets.description)).toMatch(/partial/i);
+      expect(String(locSearchItems.enrichment?.notice.description)).toMatch(/partial/i);
+      expect(locSearchItems.errors?.find((e) => e.reason === 'incomplete_results')).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        retryable: true,
+        thrownBy: 'service',
+      });
+    });
+  });
+
+  // #115: bounds/precedence/clamp are tabled in date-range.test.ts; prove wiring, wording, notices, and year-0 scope.
+  describe('year bounds 0–9999 and year-0 scope (#115)', () => {
+    it('keeps date_start and date_end Zod input schemas free of min(0)/max(9999) bounds', () => {
+      const schema = z.toJSONSchema(locSearchItems.input, { io: 'input' }) as {
+        properties: Record<string, { type?: string; minimum?: number; maximum?: number }>;
+      };
+      for (const field of ['date_start', 'date_end']) {
+        expect(schema.properties[field]).toMatchObject({ type: 'integer' });
+        expect(schema.properties[field]?.minimum).not.toBe(0);
+        expect(schema.properties[field]?.maximum).not.toBe(9999);
+      }
+      expect(
+        locSearchItems.input.safeParse({ query: 'map', date_start: -100, date_end: 19420101 })
+          .success,
+      ).toBe(true);
+    });
+
+    it.each([
+      ['date_start', { date_start: 19420101, date_end: 19421231 }, 19420101],
+      ['date_start', { date_start: 10_000 }, 10_000],
+      ['date_end', { date_start: -100, date_end: 19420101 }, 19420101],
+    ] as const)(
+      'rejects %s > 9999 as invalid_date_range without mentioning YYYY-MM-DD and sends 0 requests',
+      async (field, dates, value) => {
+        const fetchSpy = vi.fn();
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const result = await runToolContract(locSearchItems, { query: '*', ...dates });
+
+        const error = wireError(result);
+        expect(error).toMatchObject({
+          code: JsonRpcErrorCode.ValidationError,
+          data: { reason: 'invalid_date_range', retryable: false, field, [field]: value },
+        });
+        const hint = String(error.data?.recovery?.hint);
+        expect(hint).toMatch(/0.{1,4}9999/);
+        expect(hint).not.toContain('YYYY-MM-DD');
+        const text = contentText(result);
+        expect(text).toContain(`Recovery: ${hint}`);
+        expect(text).toContain('reason invalid_date_range');
+        expect(fetchSpy).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects date_end < 0 as invalid_date_range advising query or subject and sends 0 requests', async () => {
+      const fetchSpy = vi.fn();
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const result = await runToolContract(locSearchItems, {
+        query: '*',
+        date_start: -100,
+        date_end: -200,
+      });
+
+      const error = wireError(result);
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'invalid_date_range', retryable: false, field: 'date_end', date_end: -200 },
+      });
+      expect(error.message).toContain('BCE');
+      const hint = String(error.data?.recovery?.hint);
+      expect(hint).toContain('query');
+      expect(hint).toContain('subject');
+      expect(contentText(result)).toContain(`Recovery: ${hint}`);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('clamps negative date_start to 0000 and discloses it alongside limit-clamp, ceiling, and partial notices', async () => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': {
+          ...(JSON.parse(makeSearchResponse()) as Record<string, unknown>),
+          pagination: {
+            of: 200_000,
+            perpage: 250,
+            page: 1,
+            pages: 800,
+            next: 'https://www.loc.gov/search/?sp=2',
+          },
+          'options.is_partial': true,
+        },
+      });
+
+      const result = await runToolContract(locSearchItems, {
+        query: '*',
+        date_start: -100,
+        date_end: 1942,
+        limit: 500,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('dates')).toBe(
+        '0000/1942',
+      );
+      const notice = String(structured(result).notice);
+      expect(notice).toContain('-100');
+      expect(notice).toContain('0000');
+      expect(notice).toContain('500');
+      expect(notice).toContain('100,000');
+      expect(notice).toContain('partial');
+      expect(renderedContentText(result)).toContain(notice);
+    });
+
+    it('composes negative date_start clamp notice with empty-result and out-of-range notices', async () => {
+      serveByHost({
+        'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25, page: 1, pages: 0 } },
+      });
+      const empty = await runToolContract(locSearchItems, {
+        query: 'roman',
+        date_start: -100,
+        date_end: 0,
+      });
+      const emptyNotice = String(structured(empty).notice);
+      expect(emptyNotice).toContain('0000');
+      expect(emptyNotice).toContain('No items matched "roman" in dates -100–0');
+      expect(renderedContentText(empty)).toContain(emptyNotice);
+
+      const oorFetch = vi.fn(async (url: string | URL) => {
+        if (new URL(String(url)).hostname !== 'www.loc.gov') {
+          throw new Error(`unmocked fetch: ${String(url)}`);
+        }
+        return new Response('Not Found', { status: 404 });
+      });
+      vi.stubGlobal('fetch', oorFetch);
+      const oor = await runToolContract(locSearchItems, {
+        query: 'roman',
+        date_start: -50,
+        page: 5,
+      });
+      expect(new URL(String(oorFetch.mock.calls[0]![0])).searchParams.get('dates')).toBe(
+        `0000/${new Date().getFullYear()}`,
+      );
+      const oorNotice = String(structured(oor).notice);
+      expect(oorNotice).toContain('0000');
+      expect(oorNotice).toContain('Page 5 is out of range for "roman" in dates -50–');
+      expect(renderedContentText(oor)).toContain(oorNotice);
+    });
+
+    it.each([
+      [{ date_start: 0, date_end: 0 }, '0/0', 'in dates 0–0'],
+      [{ date_start: 0 }, `0/${new Date().getFullYear()}`, 'in dates 0–.'],
+      [{ date_end: 0 }, '0000/0', 'in dates –0.'],
+    ])(
+      'keeps year 0 unpadded, omits clamp notice, and preserves %s in empty-result scope',
+      async (dates, sent, expectedScope) => {
+        const fetchSpy = serveByHost({
+          'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25, page: 1, pages: 0 } },
+        });
+        const result = await runToolContract(locSearchItems, { query: 'map', ...dates });
+
+        expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('dates')).toBe(sent);
+        const notice = String(structured(result).notice);
+        expect(notice).toContain(expectedScope);
+        expect(notice).not.toContain('BCE');
+        expect(renderedContentText(result)).toContain(notice);
+      },
+    );
+
+    it('preserves year 0 in out-of-range scope', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL) => {
+          if (new URL(String(url)).hostname !== 'www.loc.gov') {
+            throw new Error(`unmocked fetch: ${String(url)}`);
+          }
+          return new Response('Not Found', { status: 404 });
+        }),
+      );
+      const result = await runToolContract(locSearchItems, {
+        query: 'map',
+        date_start: 0,
+        date_end: 0,
+        page: 2,
+      });
+      const notice = String(structured(result).notice);
+      expect(notice).toContain('Page 2 is out of range for "map" in dates 0–0.');
+      expect(renderedContentText(result)).toContain(notice);
+    });
+
+    it('documents 0–9999 bounds and BCE handling on input, enrichment.notice, and invalid_date_range', () => {
+      expect(String(locSearchItems.input.shape.date_start.description)).toMatch(/0–9999.*0000/);
+      expect(String(locSearchItems.input.shape.date_end.description)).toMatch(
+        /0–9999.*query or subject/,
+      );
+      expect(String(locSearchItems.enrichment?.notice.description)).toContain('0000');
+      const entry = locSearchItems.errors?.find((e) => e.reason === 'invalid_date_range');
+      expect(entry?.when).toContain('9999');
+      expect(entry?.when).toContain('BCE');
+      expect(entry?.recovery).toContain('0 to 9999');
+    });
+  });
+
+  // #119: full parsing table is in loc-api-service.test.ts; prove schema, structuredContent, and format() parity.
+  describe('item row page_total (#119)', () => {
+    it('returns page_total on captured Sanborn and cosmos000107 rows and renders **Pages:** in content[]', async () => {
+      serveByHost({
+        'www.loc.gov': {
+          results: [
+            SANBORN_09294_SEARCH.results[4]!,
+            COSMOS_000107_SEARCH.results[0]!,
+            {
+              id: 'https://www.loc.gov/item/zero_pages/',
+              url: 'https://www.loc.gov/item/zero_pages/',
+              title: 'Zero Pages',
+              resources: [{ url: 'https://www.loc.gov/resource/z/', files: 0 }],
+            },
+            {
+              id: 'https://www.loc.gov/item/sanborn09294_006/',
+              url: 'https://www.loc.gov/item/sanborn09294_006/',
+              title: 'Undigitized Edition',
+            },
+            {
+              id: 'https://www.loc.gov/resource/sn83030214/1912-04-16/ed-1/?sp=1',
+              url: 'https://www.loc.gov/resource/sn83030214/1912-04-16/ed-1/?sp=1',
+              title: 'Newspaper Page',
+              resources: [
+                { url: 'https://www.loc.gov/resource/sn83030214/1912-04-16/ed-1/', files: 1 },
+              ],
+            },
+          ],
+          pagination: { of: 5, perpage: 25, total: 1 },
+        },
+      });
+
+      const result = await runToolContract(locSearchItems, { query: 'sanborn09294' });
+      expect(result.isError).toBeFalsy();
+      const items = structured(result).items as Array<{ id: string; page_total?: number }>;
+      expect(items.map((i) => [i.id, i.page_total])).toEqual([
+        ['sanborn09294_005', 10],
+        ['cosmos000107', 1],
+        ['zero_pages', 0],
+        ['sanborn09294_006', undefined],
+        ['resource/sn83030214/1912-04-16/ed-1/?sp=1', undefined],
+      ]);
+      expect(items[3]).not.toHaveProperty('page_total');
+      expect(items[4]).not.toHaveProperty('page_total');
+
+      const text = contentText(result);
+      expect(text).toContain('**Pages:** 10');
+      expect(text).toContain('**Pages:** 1');
+      expect(text).toContain('**Pages:** 0');
+      expect(text.match(/\*\*Pages:\*\*/g)).toHaveLength(3);
+      expect(locSearchItems.description).toContain('page_total');
+      expect(
+        String(locSearchItems.output.shape.items.element.shape.page_total.description),
+      ).toContain('libofcongress_get_item');
+    });
+  });
+
+  describe('typographic punctuation (#114) and abbreviated-place subjects (#116)', () => {
+    it('folds typographic double quotes in q, effectiveQuery, and empty/out-of-range/ceiling notices while leaving filters and apostrophes/dashes intact', async () => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25, pages: 0 } },
+      });
+      const empty = await runToolContract(locSearchItems, {
+        query: '\u201cchurch school\u201d women\u2019s 1861\u20131865',
+        subject: '\u201cquoted\u201d',
+        location: '\u201cd.c.\u201d',
+        contributor: 'o\u2019neill, \u201ceugene\u201d',
+      });
+      const params = new URL(String(fetchSpy.mock.calls[0]![0])).searchParams;
+      expect(params.get('q')).toBe('"church school" women\u2019s 1861\u20131865');
+      expect(params.get('fa')).toBe(
+        'subject:\u201cquoted\u201d|location:\u201cd.c.\u201d|contributor:o\u2019neill, \u201ceugene\u201d',
+      );
+      const emptySc = structured(empty);
+      expect(emptySc.effectiveQuery).toBe('"church school" women\u2019s 1861\u20131865');
+      expect(String(emptySc.notice)).toContain(
+        'No items matched ""church school" women\u2019s 1861\u20131865"',
+      );
+      expect(renderedContentText(empty)).toContain(String(emptySc.notice));
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL) => {
+          if (new URL(String(url)).hostname !== 'www.loc.gov') throw new Error('unexpected host');
+          return new Response('Not Found', { status: 404 });
+        }),
+      );
+      const oor = await runToolContract(locSearchItems, {
+        query: '\u00abchurch school\u00bb',
+        page: 2,
+      });
+      expect(structured(oor).effectiveQuery).toBe('"church school"');
+      expect(String(structured(oor).notice)).toContain(
+        'Page 2 is out of range for ""church school""',
+      );
+      expect(renderedContentText(oor)).toContain(String(structured(oor).notice));
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL) => {
+          if (new URL(String(url)).hostname !== 'www.loc.gov') throw new Error('unexpected host');
+          return new Response('Bad Request', { status: 400 });
+        }),
+      );
+      const ceiling = await runToolContract(locSearchItems, {
+        query: '\u201echurch school\u201c',
+        page: 5000,
+      });
+      expect(String(structured(ceiling).notice)).toContain('for query ""church school""');
+      expect(renderedContentText(ceiling)).toContain(String(structured(ceiling).notice));
+    });
+
+    it('folds typographic dashes in subject before splitting and on bare-date fallback', async () => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': JSON.parse(makeSearchResponse()) as unknown,
+      });
+      const res = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: 'United States\u2014History\u2014Civil War, 1861\u20131865',
+      });
+      expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('fa')).toBe(
+        'subject:united states|subject:history|subject:civil war',
+      );
+      expect(structured(res).effectiveSubjectTerms).toEqual([
+        'united states',
+        'history',
+        'civil war',
+      ]);
+
+      const bare = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: '1861\u20131865',
+      });
+      expect(new URL(String(fetchSpy.mock.calls[1]![0])).searchParams.get('fa')).toBe(
+        'subject:1861-1865',
+      );
+      expect(structured(bare).effectiveSubjectTerms).toEqual(['1861-1865']);
+    });
+
+    it('keeps U+2019 curly apostrophe unchanged in subject with a one-way notice on non-empty, empty, and out-of-range pages', async () => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': JSON.parse(makeSearchResponse()) as unknown,
+      });
+      const hit = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: 'Women\u2019s rights--Women\u2019s rights',
+      });
+      expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('fa')).toBe(
+        'subject:women\u2019s rights|subject:women\u2019s rights',
+      );
+      expect(structured(hit).effectiveSubjectTerms).toEqual([
+        'women\u2019s rights',
+        'women\u2019s rights',
+      ]);
+      const hitNotice = String(structured(hit).notice);
+      expect(hitNotice).toContain('"women\'s rights"');
+      expect(hitNotice.match(/women's rights/g)).toHaveLength(1);
+      expect(renderedContentText(hit)).toContain(hitNotice);
+
+      // ASCII apostrophe and other single quotes raise no apostrophe notice.
+      for (const subject of ["women's rights", 'women\u2018s rights']) {
+        const res = await runToolContract(locSearchItems, { query: '*', subject });
+        expect(structured(res)).not.toHaveProperty('notice');
+      }
+
+      serveByHost({
+        'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25, pages: 0 } },
+      });
+      const empty = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: 'women\u2019s rights',
+      });
+      expect(String(structured(empty).notice)).toContain('"women\'s rights"');
+      expect(String(structured(empty).notice)).toContain('No items matched "*"');
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL) => {
+          if (new URL(String(url)).hostname !== 'www.loc.gov') throw new Error('unexpected host');
+          return new Response('Not Found', { status: 404 });
+        }),
+      );
+      const oor = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: 'women\u2019s rights',
+        page: 4,
+      });
+      expect(String(structured(oor).notice)).toContain('"women\'s rights"');
+      expect(String(structured(oor).notice)).toContain('Page 4 is out of range');
+    });
+
+    it('emits unique abbreviated-place alternate forms without altering fa or effectiveSubjectTerms (#116)', async () => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': JSON.parse(makeSearchResponse()) as unknown,
+      });
+      const dotted = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: 'Gettysburg, Battle of, Gettysburg, Pa., 1863\u2014Maps',
+      });
+      expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('fa')).toBe(
+        'subject:gettysburg, battle of, gettysburg, pa.|subject:maps',
+      );
+      expect(structured(dotted).effectiveSubjectTerms).toEqual([
+        'gettysburg, battle of, gettysburg, pa.',
+        'maps',
+      ]);
+      const notice = String(structured(dotted).notice);
+      expect(notice).toContain('"gettysburg, battle of, gettysburg, pa"');
+      expect(notice).toMatch(/separately/i);
+      expect(notice).toMatch(/ANDs/i);
+      expect(notice).toMatch(/both/i);
+      expect(notice).toContain(
+        'Pair any alternate with your other subject terms joined with "--".',
+      );
+      expect(renderedContentText(dotted)).toContain(notice);
+
+      const undotted = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: 'harpers ferry, w. va',
+      });
+      expect(String(structured(undotted).notice)).toContain('"harpers ferry, w. va."');
+      expect(String(structured(undotted).notice)).not.toContain('Pair any alternate');
+
+      const dedup = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: 'Gettysburg, Pa.--Gettysburg, Pa., 1863--Antietam, Md.',
+      });
+      const dedupNotice = String(structured(dedup).notice);
+      expect(dedupNotice).toContain('"gettysburg, pa"; "antietam, md"');
+      expect(dedupNotice.match(/gettysburg, pa/g)).toHaveLength(1);
+
+      const noMatch = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: 'avery, tex',
+      });
+      expect(structured(noMatch)).not.toHaveProperty('notice');
+    });
+
+    it('composes abbreviated-place and curly-apostrophe notices with clamp, BCE-start, partial, ceiling, empty, and out-of-range notices', async () => {
+      serveByHost({
+        'www.loc.gov': {
+          ...(JSON.parse(
+            makeSearchResponse({ pagination: { of: 200_000, perpage: 250, total: 800 } }),
+          ) as Record<string, unknown>),
+          'options.is_partial': true,
+        },
+      });
+      const busy = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: 'St. John\u2019s, Nfld.',
+        limit: 300,
+        date_start: -50,
+      });
+      const busyNotice = String(structured(busy).notice);
+      expect(busyNotice).toContain('Requested limit 300 exceeds');
+      expect(busyNotice).toContain('date_start (-50) is before year 0');
+      expect(busyNotice).toContain('"st. john\'s, nfld."');
+      expect(busyNotice).toContain('"st. john\u2019s, nfld"');
+      expect(busyNotice).toContain('~100,000');
+      expect(busyNotice).toContain('partial');
+      expect(renderedContentText(busy)).toContain(busyNotice);
+
+      serveByHost({
+        'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25, pages: 0 } },
+      });
+      const empty = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: 'Gettysburg, Pa.',
+      });
+      expect(String(structured(empty).notice)).toContain('"gettysburg, pa"');
+      expect(String(structured(empty).notice)).toContain('No items matched "*"');
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL) => {
+          if (new URL(String(url)).hostname !== 'www.loc.gov') throw new Error('unexpected host');
+          return new Response('Not Found', { status: 404 });
+        }),
+      );
+      const oor = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: 'Gettysburg, Pa.',
+        page: 3,
+      });
+      expect(String(structured(oor).notice)).toContain('"gettysburg, pa"');
+      expect(String(structured(oor).notice)).toContain('Page 3 is out of range');
+    });
+
+    it('documents typographic folding, curly apostrophes, and abbreviated-place splits in tool schemas', () => {
+      expect(String(locSearchItems.input.shape.query.description)).toMatch(/double quote/i);
+      expect(String(locSearchItems.input.shape.subject.description)).toMatch(/abbreviated place/i);
+      expect(String(locSearchItems.input.shape.subject.description)).toMatch(/apostrophe/i);
+      expect(String(locSearchItems.enrichment?.effectiveQuery.description)).toMatch(
+        /double quote/i,
+      );
+      expect(String(locSearchItems.enrichment?.notice.description)).toMatch(/abbreviated-place/i);
+      expect(String(locSearchItems.enrichment?.notice.description)).toMatch(/apostrophe/i);
     });
   });
 

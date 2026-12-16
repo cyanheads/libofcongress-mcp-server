@@ -26,6 +26,18 @@ export type RawLocSearchResult = {
    */
   location_state?: string[];
   /**
+   * City-level location facet (e.g. ["lynden", "everson"]) — multi-valued: a title indexed
+   * against its circulation area can list several cities.
+   */
+  location_city?: string[];
+  /**
+   * County-level location facet (e.g. ["king"], ["cook county"]) — multi-valued and absent on
+   * independent cities.
+   */
+  location_county?: string[];
+  /** Ethnic press facet (e.g. ["african american", "german"]), distinct from `language`. */
+  subject_ethnicity?: string[];
+  /**
    * Language names as LOC's `language` facet indexes them (e.g. ["english", "german"]); a
    * bilingual newspaper page lists each.
    */
@@ -49,6 +61,12 @@ export type RawLocSearchResult = {
    * readable one ("185?") or absent.
    */
   item?: { date?: unknown; [key: string]: unknown };
+  /**
+   * Resource entries on `/search/` rows; unlike `/item/` records, `files` is a per-resource
+   * page/file count rather than an array of file groups. Typed loose because entries can omit
+   * `url` (media-only recordings) or `files`.
+   */
+  resources?: Array<{ url?: unknown; files?: unknown; [key: string]: unknown }>;
 };
 
 /** Raw pagination object from LOC search responses */
@@ -94,6 +112,11 @@ export type RawLocSearchResponse = {
   pagination?: RawLocPagination;
   /** Present only when the request's `at` names `facets`. */
   facets?: RawLocFacet[];
+  /**
+   * Literal dotted top-level key returned when `at` names `options.is_partial`. LOC sends `true`
+   * when index shards time out and `{}` (truthy) when complete — test with `=== true`.
+   */
+  'options.is_partial'?: unknown;
   content?: {
     results?: RawLocSearchResult[];
     pagination?: RawLocPagination;
@@ -162,6 +185,10 @@ export type RawLocItemResponse = {
     number_former_id?: string[];
     /** A shelf mark or an ordered list, which may include separate series and box entries. */
     call_number?: string | string[];
+    /** Reproduction numbers for ordering or citing surrogates; often newline-separated in one string. */
+    reproduction_number?: string | string[];
+    /** Parent collections, divisions, and catalog links; typed loose because entries vary in shape. */
+    partof?: unknown;
     type?: string[];
     format?: string[];
     original_format?: string[];
@@ -179,7 +206,7 @@ export type RawLocItemResponse = {
      * the player config and that file.
      */
     url?: string;
-    caption?: string;
+    caption?: string | null;
     /** Representative image; protocol-relative (`//tile.loc.gov/…`) or root-relative on some records. */
     image?: string;
     /** Whole-resource PDF. */
@@ -191,10 +218,16 @@ export type RawLocItemResponse = {
     /** LOC's download restriction on the media file, as sent; `false` is a fact, kept. */
     download_restricted?: boolean;
     /**
-     * The whole resource's text file: a TEI transcription (`…/4356500.xml`) on Lincoln papers and
-     * other American Memory manuscripts, a `.txt` volume text on books and crowd transcriptions.
+     * The whole resource's text file: a TEI transcription (`…/4356500.xml`, `…/sr0001.xml`) on
+     * American Memory manuscripts and Veterans History Project oral histories, or a `.txt` volume
+     * text on books and crowd transcriptions.
      */
     fulltext_file?: string;
+    /**
+     * Alternate key for a whole-resource TEI transcription URL on some collections (such as the
+     * Civil Rights History Project). Typed loose; only eligible tile.loc.gov `.xml` strings pass.
+     */
+    fulltext?: unknown;
     /** A separate page-indexed OCR file on some digitized books. Never a public result field. */
     fulltext_derivative?: unknown;
     /**
@@ -241,14 +274,19 @@ export type RawLocNewspaperPageResponse = {
     /**
      * Read only on a page without `fulltext_service`, and only when it is a TEI transcription on
      * tile.loc.gov (`https://tile.loc.gov/…/<id>.xml`, the whole document's, the same for every
-     * page). Otherwise not read: on books and By the People manuscripts it is the whole volume's
-     * `.txt` file, the same for every page; on newspaper pages it equals the top-level
-     * `fulltext_service`.
+     * page). Checked before `fulltext`. Otherwise not read: on books and By the People manuscripts
+     * it is the whole volume's `.txt` file, the same for every page; on newspaper pages it equals
+     * the top-level `fulltext_service`.
      */
     fulltext_file?: string;
     /**
-     * Who transcribed the `fulltext_file` (e.g. "Transcribed and annotated by the Lincoln Studies
-     * Center, Knox College. Galesburg, Illinois.").
+     * Fallback key checked when `fulltext_file` is absent or ineligible (used by Civil Rights
+     * History Project oral-history transcripts). Same tile.loc.gov `.xml` rules apply.
+     */
+    fulltext?: unknown;
+    /**
+     * Who transcribed the `fulltext_file` or `fulltext` (e.g. "Transcribed and annotated by the
+     * Lincoln Studies Center, Knox College. Galesburg, Illinois.").
      */
     fulltext_attribution?: string;
     /** Number of pages (segments) in the issue. */
@@ -258,7 +296,8 @@ export type RawLocNewspaperPageResponse = {
    * Text-service URL for the requested page (`sp`), present under `at=…,fulltext_service` when
    * the page has OCR or transcribed text. Answers `{ "<segment>": { "full_text": "…" } }`. A page
    * with no text of its own — image-only, or one whose document's transcription is
-   * `resource.fulltext_file` — carries an empty object (`{}`) here instead of a URL.
+   * `resource.fulltext_file` or `resource.fulltext` — carries an empty object (`{}`) here instead
+   * of a URL.
    */
   fulltext_service?: string | Record<string, unknown> | null;
 };
@@ -267,7 +306,7 @@ export type RawLocNewspaperPageResponse = {
  * Why a page with text returned none: `unavailable` — the text service or transcription file
  * failed, answered with an HTML page, or the call ran out of time (a retry can help);
  * `unparseable` — the service answered with another body that is not its JSON text shape, or the
- * transcription file is not a `<tei2>` transcription or does not parse (a retry cannot).
+ * transcription file is not a `<tei2>` or `<TEI.2>` transcription or does not parse (a retry cannot).
  */
 export type OcrMiss = 'unavailable' | 'unparseable';
 
@@ -286,6 +325,12 @@ export type LocItemSummary = {
    */
   is_item: boolean;
   /**
+   * Total pages across the item's `url`-bearing resources, matching `libofcongress_get_item`'s
+   * `page_total`. Present only on `is_item: true` rows when every `url`-bearing entry in
+   * `resources` supplies a non-negative safe integer `files` count.
+   */
+  page_total?: number;
+  /**
    * The raw row `contributor` list, decoded and whole, in LOC order: values the search contributor
    * filter takes. Absent when LOC sends none.
    */
@@ -300,13 +345,17 @@ export type LocItemSummary = {
 /** One facet value of a search, with the number of matching items that carry it. */
 export type LocFacetValue = { value: string; count: number };
 
-/** LOC's top search terms and separate, potentially overlapping format and date counts. */
+/**
+ * LOC's top search terms and separate, potentially overlapping format and date counts. Individual
+ * lists are omitted on partial responses when LOC drops that facet (or sends only grouping headers
+ * for `dates`); complete and out-of-range responses populate every list (`[]` when none).
+ */
 export type LocSearchFacets = {
-  subject: LocFacetValue[];
-  location: LocFacetValue[];
-  contributor: LocFacetValue[];
-  format: Array<LocFacetValue & { format?: string }>;
-  date: Array<{ label: string; count: number; date_start?: number; date_end?: number }>;
+  subject?: LocFacetValue[];
+  location?: LocFacetValue[];
+  contributor?: LocFacetValue[];
+  format?: Array<LocFacetValue & { format?: string }>;
+  date?: Array<{ label: string; count: number; date_start?: number; date_end?: number }>;
 };
 
 /** Normalized pagination info */
@@ -351,6 +400,10 @@ export type LocItemDetail = {
   locations: string[];
   /** Superseded catalog identifiers, from the raw singular `number_former_id` key. */
   former_ids: string[];
+  /** Reproduction numbers for ordering or citing surrogates, one entry per line. Empty when absent. */
+  reproduction_numbers: string[];
+  /** Curated LOC collections from `item.partof` links to `/collections/<slug>/`, deduplicated by slug. */
+  collections: Array<{ slug: string; title: string }>;
   original_formats: string[];
   online_formats: string[];
   /** Whether LOC restricts access to the original. Absent when upstream omits it. */
@@ -384,13 +437,15 @@ export type LocItemDetail = {
  */
 export type LocItemResource = {
   url?: string;
+  /** Label distinguishing this resource from siblings, decoded and trimmed. Absent when blank or omitted. */
+  caption?: string;
   page_count: number;
   image?: string;
   pdf?: string;
   audio?: string;
   video?: string;
   download_restricted?: boolean;
-  /** Set when the resource's document has a transcription: a `.xml` `fulltext_file` on tile.loc.gov. */
+  /** Set when the resource's document has a transcription: a `.xml` `fulltext_file` or `fulltext` on tile.loc.gov. */
   has_transcription?: true;
 };
 
@@ -412,19 +467,31 @@ export type LocNewspaperPage = {
   date?: string;
   /** Every state in LOC's location_state facet, in LOC order. Absent when LOC sends none. */
   states?: string[];
+  /** Every city in LOC's location_city facet, in LOC order. Absent when LOC sends none. */
+  cities?: string[];
+  /** Every county in LOC's location_county facet, in LOC order. Absent when LOC sends none. */
+  counties?: string[];
   newspaper_title?: string;
   /** Every language LOC tags the page with, in LOC order. Absent when LOC sends none. */
   languages?: string[];
+  /** Every ethnic press value in LOC's subject_ethnicity facet, in LOC order. Absent when LOC sends none. */
+  ethnic_press?: string[];
 };
 
 /**
  * The facets of a newspaper search that feed its filters, each LOC's top values: `newspaper_title`
- * from `partof_title`, `state` from `location_state`, `language` from `language`.
+ * from `partof_title`, `state` from `location_state`, `city` from `location_city`, `county` from
+ * `location_county`, `language` from `language`, and `ethnic_press` from `subject_ethnicity`.
+ * Individual lists are omitted on partial responses when LOC drops that facet; complete and
+ * out-of-range responses populate every list (`[]` when none).
  */
 export type LocNewspaperFacets = {
-  newspaper_title: LocFacetValue[];
-  state: LocFacetValue[];
-  language: LocFacetValue[];
+  newspaper_title?: LocFacetValue[];
+  state?: LocFacetValue[];
+  city?: LocFacetValue[];
+  county?: LocFacetValue[];
+  language?: LocFacetValue[];
+  ethnic_press?: LocFacetValue[];
 };
 
 /** Normalized newspaper page full detail */

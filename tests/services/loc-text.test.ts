@@ -5,7 +5,15 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { decodeText, htmlToText } from '@/services/loc-api/loc-text.js';
+import {
+  decodeText,
+  foldDashes,
+  foldDoubleQuotes,
+  foldSingleQuotes,
+  foldTypographicPunctuation,
+  htmlToText,
+  normalizeExclusionDashes,
+} from '@/services/loc-api/loc-text.js';
 import {
   JAZZ_ENTITY_ROWS,
   MANUSCRIPT_RIGHTS_MM77093930,
@@ -130,4 +138,105 @@ describe('scan time stays linear in the input (5k → 320k characters)', () => {
     expect(ratio).toBeLessThan(256);
     expect(largeMs).toBeLessThan(250);
   });
+});
+
+describe('typographic punctuation folding and exclusion dashes (#114)', () => {
+  const doubleQuotes = [
+    '\u201c',
+    '\u201d',
+    '\u201e',
+    '\u201f',
+    '\u00ab',
+    '\u00bb',
+    '\uff02',
+  ] as const;
+  const singleQuotes = ['\u2018', '\u2019', '\u201a', '\u201b', '\uff07'] as const;
+  const dashes = ['\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2212'] as const;
+  const untouched = 'a"\'- \u2015 \u2039 \u203a \u{1f58b}';
+
+  it('folds exactly the 7 double quotes 1:1 and is idempotent', () => {
+    const sample = doubleQuotes.join('');
+    expect(foldDoubleQuotes(sample)).toBe('"'.repeat(7));
+    expect(foldDoubleQuotes(foldDoubleQuotes(sample))).toBe('"'.repeat(7));
+    expect(foldDoubleQuotes(singleQuotes.join('') + dashes.join('') + untouched)).toBe(
+      singleQuotes.join('') + dashes.join('') + untouched,
+    );
+  });
+
+  it('folds exactly the 5 single quotes 1:1 and is idempotent', () => {
+    const sample = singleQuotes.join('');
+    expect(foldSingleQuotes(sample)).toBe("'".repeat(5));
+    expect(foldSingleQuotes(foldSingleQuotes(sample))).toBe("'".repeat(5));
+    expect(foldSingleQuotes(doubleQuotes.join('') + dashes.join('') + untouched)).toBe(
+      doubleQuotes.join('') + dashes.join('') + untouched,
+    );
+  });
+
+  it('folds exactly the 6 dashes 1:1 (excluding U+2015) and is idempotent', () => {
+    const sample = dashes.join('');
+    expect(foldDashes(sample)).toBe('-'.repeat(6));
+    expect(foldDashes(foldDashes(sample))).toBe('-'.repeat(6));
+    expect(foldDashes(doubleQuotes.join('') + singleQuotes.join('') + untouched)).toBe(
+      doubleQuotes.join('') + singleQuotes.join('') + untouched,
+    );
+  });
+
+  it('foldTypographicPunctuation folds all 18 chars in one pass preserving UTF-16 length', () => {
+    const all = `${doubleQuotes.join('')}${singleQuotes.join('')}${dashes.join('')}${untouched}`;
+    const folded = foldTypographicPunctuation(all);
+    expect(folded.length).toBe(all.length);
+    expect(folded).toBe(`${'"'.repeat(7)}${"'".repeat(5)}${'-'.repeat(6)}${untouched}`);
+    expect(foldTypographicPunctuation(folded)).toBe(folded);
+  });
+
+  it.each([
+    ...dashes.map((d): [string, string] => [`${d}jazz`, '-jazz']),
+    ...dashes.map((d): [string, string] => [`music ${d}jazz`, 'music -jazz']),
+    ['music\t\u20131914', 'music\t-1914'],
+    ['music\n\u2014\u65e5\u672c', 'music\n-\u65e5\u672c'],
+    ['music\u00a0\u2013\u0663', 'music\u00a0-\u0663'],
+    ['World War, 1939\u20131945', 'World War, 1939\u20131945'],
+    ['A \u2014 B', 'A \u2014 B'],
+    ['A\u2014B', 'A\u2014B'],
+    ['jazz \u2013', 'jazz \u2013'],
+    ['\u2013\u2013jazz', '\u2013\u2013jazz'],
+    ['\u2013', '\u2013'],
+    ['\u2015jazz', '\u2015jazz'],
+    ['\u201c\u2013jazz\u201d', '\u201c\u2013jazz\u201d'],
+    ['-jazz', '-jazz'],
+  ])('normalizeExclusionDashes(%j) → %j (idempotent)', (input, expected) => {
+    expect(normalizeExclusionDashes(input)).toBe(expected);
+    expect(normalizeExclusionDashes(expected)).toBe(expected);
+  });
+
+  const punctuationWorstCases: Array<[string, (length: number) => string]> = [
+    ['section prefix with newline', (n) => `${repeatTo('\u00a71 x', n - 2)}\ny`],
+    ['CRLF whitespace', (n) => repeatTo('  \r\n', n)],
+    ['spaces', (n) => ' '.repeat(n)],
+    ['em dashes', (n) => '\u2014'.repeat(n)],
+    ['spaced en dashes', (n) => repeatTo(' \u2013 ', n)],
+    ['en dashes', (n) => '\u2013'.repeat(n)],
+    ['exclusion dash before letter', (n) => repeatTo(' \u2013a', n)],
+    ['repeated typographic mix', (n) => repeatTo('\u201c\u201d\u2019\u2014', n)],
+  ];
+
+  it.each(punctuationWorstCases)(
+    'foldTypographicPunctuation stays linear: %s',
+    { timeout: 0 },
+    (_name, make) => {
+      const { largeMs, ratio } = cpuScaling(foldTypographicPunctuation, make);
+      expect(ratio).toBeLessThan(256);
+      expect(largeMs).toBeLessThan(250);
+    },
+  );
+
+  it.each(punctuationWorstCases)(
+    'normalizeExclusionDashes stays linear: %s',
+    { timeout: 0 },
+    (_name, make) => {
+      const { largeMs, ratio } = cpuScaling(normalizeExclusionDashes, make);
+      expect(ratio).toBeLessThan(256);
+      expect(largeMs).toBeLessThan(250);
+    },
+  );
 });

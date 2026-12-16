@@ -22,7 +22,7 @@ const TOOL_NAME = 'libofcongress_get_item';
 export const locGetItem = tool(TOOL_NAME, {
   title: 'Get LOC Item',
   description:
-    "Retrieve the full metadata record for a specific LOC digital item. Returns the imprint (place, publisher, and date of publication), contributors as cataloged and the contributor terms the search contributor filter accepts, LCSH subject headings and the subject terms the search subject filter accepts, summary, languages, locations, rights information, physical description, call number, original and online formats, access restrictions, former catalog IDs, notes, and related items, plus the item's digital resources (each with its page count, representative image, PDF, audio or video file, and download restriction; a recording, tape side, or film reel LOC sends with only its media file has no url and no pages) and a window of its pages. Use match to search all volumes with page-indexed OCR, independently of the page window. Check notice for gaps in coverage. Each page has a page_url and has_text; pass a page_url with has_text true to libofcongress_get_newspaper_page to read that page's text (newspaper, book, and manuscript pages alike). A resource with has_transcription true holds one transcription of its whole document: pass any of its page_urls, even with has_text false, to read it. A long item lists 50 pages per call: continue with page_offset set to next_page_offset. Set include_files for each listed page's downloadable files (TIFF, JP2, JPEG sizes, text). Use after libofcongress_search_items on a result whose is_item is true. Pass the result id — a simple ID, an LCCN, or a slash-separated newspaper path — or a loc.gov item link (`https://www.loc.gov/item/<id>/`) or LCCN permalink (`https://lccn.loc.gov/<lccn>`), which is read as its id. Non-item results (is_item: false) — collections, exhibits, guides, newspaper pages, catalog.loc.gov records, hdl.loc.gov finding aids — have no item record and cannot be retrieved here.",
+    "Retrieve the full metadata record for a specific LOC digital item. Returns the imprint (place, publisher, and date of publication), contributors as cataloged and the contributor terms the search contributor filter accepts, LCSH subject headings and the subject terms the search subject filter accepts, summary, languages, locations, rights information, physical description, call number, reproduction numbers, curated collections (with slugs accepted by libofcongress_search_items.collection_slug and titles), original and online formats, access restrictions, former catalog IDs, notes, and related items, plus the item's digital resources (each with its caption when given, page count, representative image, PDF, audio or video file, and download restriction; a recording, tape side, or film reel LOC sends with only its media file has no url and no pages) and a window of its pages. Use match to search all volumes with page-indexed OCR, independently of the page window. Check notice for gaps in coverage; skipped resources with has_transcription true include a libofcongress_get_newspaper_page URL to search the transcript instead. Each page has a page_url and has_text; pass a page_url with has_text true to libofcongress_get_newspaper_page to read that page's text (newspaper, book, and manuscript pages alike). A resource with has_transcription true holds one transcription of its whole document: pass any of its page_urls (or its url when it has no listed pages), even with has_text false, to read it. A long item lists 50 pages per call: continue with page_offset set to next_page_offset. Set include_files for each listed page's downloadable files (TIFF, JP2, JPEG sizes, text). Use after libofcongress_search_items on a result whose is_item is true. Pass the result id — a simple ID, an LCCN, or a slash-separated newspaper path — or a loc.gov item link (`https://www.loc.gov/item/<id>/`) or LCCN permalink (`https://lccn.loc.gov/<lccn>`), which is read as its id. Non-item results (is_item: false) — collections, exhibits, guides, newspaper pages, catalog.loc.gov records, hdl.loc.gov finding aids — have no item record and cannot be retrieved here.",
   annotations: { readOnlyHint: true, openWorldHint: true },
   inputAliases: { id: 'item_id' },
   input: z.object({
@@ -37,7 +37,7 @@ export const locGetItem = tool(TOOL_NAME, {
       .max(200)
       .optional()
       .describe(
-        'Search every resource with page-indexed text, usually a digitized book. Enter case-insensitive literal words or double-quoted phrases, e.g. "civil war" gettysburg. Any term matches. Whitespace and line breaks count as one space. OCR can differ from individual page text. Blank is ignored. A nonblank match must contain a word or a nonempty phrase.',
+        'Search every resource with page-indexed text, usually a digitized book. Enter case-insensitive literal words or double-quoted phrases (ASCII and typographic double quotes both delimit phrases), e.g. "civil war" gettysburg. Any term matches. Typographic quotes, apostrophes, and dashes fold to ASCII when matching, and match is NFC-normalized; returned passages keep the original text. Whitespace and line breaks count as one space. OCR can differ from individual page text. Skipped resources can still carry a whole-document transcription (has_transcription true); check notice for the libofcongress_get_newspaper_page URL to search it. Blank is ignored. A nonblank match must contain a word or a nonempty phrase.',
       ),
     match_offset: z
       .number()
@@ -137,6 +137,27 @@ export const locGetItem = tool(TOOL_NAME, {
     former_ids: z
       .array(z.string())
       .describe('Superseded catalog identifiers or URLs this item was previously known by.'),
+    reproduction_numbers: z
+      .array(z.string())
+      .describe(
+        'LOC reproduction numbers for ordering or citing digital surrogates or negatives, one entry per line. Empty when LOC lists none.',
+      ),
+    collections: z
+      .array(
+        z
+          .object({
+            slug: z
+              .string()
+              .describe(
+                'Collection URL slug — pass unchanged to libofcongress_search_items.collection_slug to search within this collection.',
+              ),
+            title: z.string().describe('Collection title as listed on the item.'),
+          })
+          .describe('One curated LOC collection this item belongs to.'),
+      )
+      .describe(
+        'Curated LOC collections linking to /collections/<slug>/ on this item, deduplicated by slug in LOC order. Non-collection groupings such as divisions and catalog entries are omitted. Empty when none are listed.',
+      ),
     original_formats: z
       .array(z.string())
       .describe('Material types of the original (e.g., "photo, print, drawing").'),
@@ -156,6 +177,12 @@ export const locGetItem = tool(TOOL_NAME, {
               .optional()
               .describe(
                 'LOC resource URL; its pages are this URL plus ?sp=N. Absent on a recording side or film reel LOC lists with only its audio or video file, which has no pages.',
+              ),
+            caption: z
+              .string()
+              .optional()
+              .describe(
+                'Label distinguishing this resource from others on the item (e.g., "digital file from original neg.", "1 transcript"). Absent when LOC omits it or sends a blank value.',
               ),
             page_count: z
               .number()
@@ -188,7 +215,7 @@ export const locGetItem = tool(TOOL_NAME, {
               .literal(true)
               .optional()
               .describe(
-                "True when this resource's document has a transcription: libofcongress_get_newspaper_page returns it whole for any of this resource's pages, even though those pages list has_text false. Absent otherwise.",
+                "True when this resource's document has a transcription: libofcongress_get_newspaper_page returns it whole for any of this resource's pages (or its resource url when it has no listed pages), even though those pages list has_text false. Absent otherwise.",
               ),
           })
           .describe('One digital resource of the item, such as a photo, a volume, or a recording.'),
@@ -454,6 +481,14 @@ export const locGetItem = tool(TOOL_NAME, {
     if (result.rights_information)
       lines.push(`**Rights:** ${inlineText(result.rights_information)}`);
     if (result.former_ids.length > 0) lines.push(`**Former IDs:** ${result.former_ids.join(', ')}`);
+    if (result.reproduction_numbers.length > 0) {
+      lines.push('**Reproduction numbers:**');
+      for (const num of result.reproduction_numbers) lines.push(`- ${inlineText(num)}`);
+    }
+    if (result.collections.length > 0) {
+      lines.push('**Collections:**');
+      for (const col of result.collections) lines.push(`- ${inlineText(col.title)} (${col.slug})`);
+    }
     if (result.notes.length > 0) {
       lines.push('**Notes:**');
       for (const note of result.notes) lines.push(`- ${lineText(note)}`);
@@ -465,6 +500,7 @@ export const locGetItem = tool(TOOL_NAME, {
       lines.push(`**Resources (${result.resources.length}):**`);
       for (const r of result.resources) {
         const parts = [`${r.page_count} page(s)`];
+        if (r.caption) parts.push(`caption: ${inlineText(r.caption)}`);
         if (r.image) parts.push(`image: ${r.image}`);
         if (r.pdf) parts.push(`pdf: ${r.pdf}`);
         if (r.audio) parts.push(`audio: ${r.audio}`);

@@ -14,10 +14,20 @@ const CONCURRENCY = 3;
 /** An addressable resource and the same URL mapping used to list its pages. */
 export type ItemVolume = {
   url: string;
+  /** Listed page groups; 0 for an unpaged transcription resource carried only to emit skip guidance. */
   count: number;
   source: unknown;
   pageUrl: (sequence: number) => string;
+  /** True when the resource carries a whole-document TEI transcription readable via `get_newspaper_page`. */
+  hasTranscription?: boolean;
 };
+
+function skipNotice(url: string, reason: string, transcriptionUrl?: string): string {
+  const base = `Skipped ${url} — ${reason}`;
+  return transcriptionUrl
+    ? `${base} This resource has a document transcription; pass page_url ${transcriptionUrl} to libofcongress_get_newspaper_page (with match to search it).`
+    : base;
+}
 
 type IndexRead = (url: string) => Promise<{ body: string } | { miss: 'unavailable' }>;
 type Scan = {
@@ -104,24 +114,30 @@ export async function matchItemText({
     const batch = await Promise.all(
       volumes.slice(i, i + CONCURRENCY).map(async (volume) => ({
         ...volume,
-        file: await loadIndex(volume.source, read),
+        file:
+          volume.count === 0
+            ? { reason: 'this resource has no listed pages.', retryable: false }
+            : await loadIndex(volume.source, read),
       })),
     );
     signal.throwIfAborted();
-    for (const { url, count, pageUrl, file } of batch) {
+    for (const { url, count, pageUrl, hasTranscription, file } of batch) {
+      const transcriptionUrl = hasTranscription ? pageUrl(1) : undefined;
       if ('reason' in file) {
         if (file.retryable) matchesBeforeGap ??= total;
-        matchNotices.push(`Skipped ${url} — ${file.reason}`);
+        matchNotices.push(skipNotice(url, file.reason, transcriptionUrl));
         continue;
       }
       if (Date.now() >= deadlineAt) {
         matchesBeforeGap ??= total;
-        matchNotices.push(`Skipped ${url} — the call ran out of time.`);
+        matchNotices.push(skipNotice(url, 'the call ran out of time.', transcriptionUrl));
         continue;
       }
       const entries = parseIndex(file.body, count);
       if (!entries) {
-        matchNotices.push(`Skipped ${url} — cannot map the text index to this resource's pages.`);
+        matchNotices.push(
+          skipNotice(url, "cannot map the text index to this resource's pages.", transcriptionUrl),
+        );
         continue;
       }
       let done = 0;

@@ -15,6 +15,8 @@ export const DATE_STRING_PATTERN = /^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?$/;
  * floor drops material both corpora hold.
  */
 const OPEN_START = '0000';
+const MIN_YEAR = 0;
+const MAX_YEAR = 9999;
 
 /** A date bound in the form LOC reads, with the inclusive span of days it covers. */
 export interface DateBound {
@@ -26,12 +28,22 @@ export interface DateBound {
   last: number;
   /** Sent to LOC: an integer year as given, or a zero-padded `YYYY`, `YYYY-MM`, or `YYYY-MM-DD`. */
   text: string;
+  /** Integer year, checked against `0–9999` before comparing `dayKey()` values. */
+  year: number;
 }
+
+/** Why a bound failed the supported `0–9999` integer year domain (distinct from ordering errors). */
+export type DateRangeProblem = 'year_above_max' | 'end_before_zero';
 
 /** The outcome of resolving a range: the `dates` value to send, or why nothing can match. */
 export type DateRange =
-  | { ok: true; dates?: string }
-  | { ok: false; message: string; data: Record<string, number | string> };
+  | { ok: true; dates?: string; clampedStart?: true }
+  | {
+      ok: false;
+      message: string;
+      data: Record<string, number | string>;
+      problem?: DateRangeProblem;
+    };
 
 function dayKey(year: number, month: number, day: number): number {
   return year * 10_000 + month * 100 + day;
@@ -47,7 +59,13 @@ const pad = (n: number) => String(n).padStart(2, '0');
 
 /** A whole year, sent exactly as given. */
 export function yearBound(year: number): DateBound {
-  return { given: year, first: dayKey(year, 1, 1), last: dayKey(year, 12, 31), text: String(year) };
+  return {
+    given: year,
+    year,
+    first: dayKey(year, 1, 1),
+    last: dayKey(year, 12, 31),
+    text: String(year),
+  };
 }
 
 /**
@@ -77,6 +95,7 @@ export function parseDateBound(
       ok: true,
       bound: {
         given: value,
+        year,
         first: dayKey(year, month, 1),
         last: dayKey(year, month, monthEnd),
         text: `${yearText}-${pad(month)}`,
@@ -91,12 +110,22 @@ export function parseDateBound(
   const key = dayKey(year, month, day);
   return {
     ok: true,
-    bound: { given: value, first: key, last: key, text: `${yearText}-${pad(month)}-${pad(day)}` },
+    bound: {
+      given: value,
+      year,
+      first: key,
+      last: key,
+      text: `${yearText}-${pad(month)}-${pad(day)}`,
+    },
   };
 }
 
 /**
- * Resolves the `dates` value for an optional start and end. A start counts as the first day of its
+ * Resolves the `dates` value for an optional start and end. Year bounds (`0–9999`) are checked
+ * before `dayKey()` comparisons, inversion, and the current-year check (avoiding precision loss on
+ * large safe integers): `start > 9999`, `end > 9999`, and `end < 0` fail; `start < 0` with an open
+ * end or `end >= 0` clamps to `0000` with `clampedStart: true` (omitted otherwise) because LOC
+ * cannot filter BCE years. Years `0–999` stay unpadded. A start counts as the first day of its
  * precision and an end as the last, so `1912-04` to `1912-04-16` is a valid range. An open start is
  * sent as 0000 and an open end as the current year: LOC answers an inverted range with material
  * outside it rather than an error, so a fixed fill past a given bound must never reach it, and a
@@ -107,8 +136,36 @@ export function resolveDateRange(
   end: DateBound | undefined,
   currentYear = new Date().getFullYear(),
 ): DateRange {
+  if (start !== undefined && start.year > MAX_YEAR) {
+    return {
+      ok: false,
+      problem: 'year_above_max',
+      message: `date_start (${start.given}) is above ${MAX_YEAR}; integer years must be between ${MIN_YEAR} and ${MAX_YEAR}.`,
+      data: { field: 'date_start', date_start: start.given },
+    };
+  }
+  if (end !== undefined && end.year > MAX_YEAR) {
+    return {
+      ok: false,
+      problem: 'year_above_max',
+      message: `date_end (${end.given}) is above ${MAX_YEAR}; integer years must be between ${MIN_YEAR} and ${MAX_YEAR}.`,
+      data: { field: 'date_end', date_end: end.given },
+    };
+  }
+  if (end !== undefined && end.year < MIN_YEAR) {
+    return {
+      ok: false,
+      problem: 'end_before_zero',
+      message: `date_end (${end.given}) is before year ${MIN_YEAR}; the Library of Congress cannot filter BCE years.`,
+      data: { field: 'date_end', date_end: end.given },
+    };
+  }
   if (start === undefined) {
     return end === undefined ? { ok: true } : { ok: true, dates: `${OPEN_START}/${end.text}` };
+  }
+  if (start.year < MIN_YEAR) {
+    const endText = end === undefined ? String(currentYear) : end.text;
+    return { ok: true, dates: `${OPEN_START}/${endText}`, clampedStart: true };
   }
   if (end !== undefined) {
     return start.first > end.last

@@ -323,3 +323,217 @@ export const CIVIL_WAR_LEFT_ANCHORED = {
     },
   ],
 };
+
+/** `q=children's literature&searchtype=keyword&count=100` — 288 matches; exact heading ranks 58th. */
+export const CHILDRENS_LITERATURE_KEYWORD = {
+  q: "children's literature*",
+  count: 288,
+  pagesize: 100,
+  start: 1,
+  sortmethod: 'rank',
+  searchtype: 'keyword',
+  directory: '/authorities/subjects/',
+  hits: [
+    {
+      suggestLabel: "Children's literature, Commonwealth (English)",
+      uri: 'http://id.loc.gov/authorities/subjects/sh89006709',
+      aLabel: "Children's literature, Commonwealth (English)",
+      vLabel: '',
+      token: 'sh89006709',
+      rank: '3824',
+    },
+    {
+      suggestLabel: "Children's literature, Cameroonian (English)",
+      uri: 'http://id.loc.gov/authorities/subjects/sh85023613',
+      aLabel: "Children's literature, Cameroonian (English)",
+      vLabel: '',
+      token: 'sh85023613',
+      rank: '3824',
+    },
+    {
+      suggestLabel: "Children's literature in series",
+      uri: 'http://id.loc.gov/authorities/subjects/sh85023676',
+      aLabel: "Children's literature in series",
+      vLabel: '',
+      token: 'sh85023676',
+      rank: '3637',
+    },
+    {
+      suggestLabel: "Children's literature, Moldovan",
+      uri: 'http://id.loc.gov/authorities/subjects/sh99013604',
+      aLabel: "Children's literature, Moldovan",
+      vLabel: '',
+      token: 'sh99013604',
+      rank: '3482',
+    },
+    {
+      suggestLabel: "Children's literature, Galician",
+      uri: 'http://id.loc.gov/authorities/subjects/sh93003894',
+      aLabel: "Children's literature, Galician",
+      vLabel: '',
+      token: 'sh93003894',
+      rank: '3482',
+    },
+  ],
+};
+
+/** `q=children's literature&count=10` (left-anchored) — exact heading plus two Juvenile literature variants. */
+export const CHILDRENS_LITERATURE_LEFT_ANCHORED = {
+  q: "children's literature",
+  count: 83,
+  pagesize: 10,
+  start: 1,
+  sortmethod: 'alpha',
+  searchtype: 'left-anchored',
+  directory: '/authorities/subjects/',
+  hits: [
+    {
+      suggestLabel: "Children's literature",
+      uri: 'http://id.loc.gov/authorities/subjects/sh85023598',
+      aLabel: "Children's literature",
+      vLabel: '',
+      token: 'sh85023598',
+      rank: '',
+    },
+    {
+      suggestLabel: "Children's literature (USE Juvenile literature)",
+      uri: 'http://id.loc.gov/authorities/subjects/sh2026001146',
+      aLabel: 'Juvenile literature',
+      vLabel: "Children's literature",
+      token: 'sh2026001146',
+      rank: '',
+    },
+    {
+      suggestLabel: "Children's literature (USE Juvenile literature)",
+      uri: 'http://id.loc.gov/authorities/subjects/sh99001674',
+      aLabel: 'Juvenile literature',
+      vLabel: "Children's literature",
+      token: 'sh99001674',
+      rank: '',
+    },
+    {
+      suggestLabel: "Children's literature--Abstracting and indexing",
+      uri: 'http://id.loc.gov/authorities/subjects/sh2007007089',
+      aLabel: "Children's literature--Abstracting and indexing",
+      vLabel: '',
+      token: 'sh2007007089',
+      rank: '',
+    },
+  ],
+};
+
+/** `q=cookery&searchtype=keyword&count=250` — 697 matches; cut to first 5 (Cooking absent in first 250). */
+export const COOKERY_KEYWORD = {
+  q: 'cookery*',
+  count: 697,
+  pagesize: 250,
+  start: 1,
+  sortmethod: 'rank',
+  searchtype: 'keyword',
+  directory: '/authorities/subjects/',
+  hits: [
+    {
+      suggestLabel: 'Cooking, Georgian (South Caucasian)',
+      uri: 'http://id.loc.gov/authorities/subjects/sh90005432',
+      aLabel: 'Cooking, Georgian (South Caucasian)',
+      vLabel: '',
+      token: 'sh90005432',
+      rank: '4014',
+    },
+    {
+      suggestLabel: 'Cooking (Horsemeat)',
+      uri: 'http://id.loc.gov/authorities/subjects/sh85032034',
+      aLabel: 'Cooking (Horsemeat)',
+      vLabel: '',
+      token: 'sh85032034',
+      rank: '3613',
+    },
+  ],
+};
+
+/** `q=cookery&count=10` (left-anchored) — Cookbooks and Cooking via vLabel "Cookery". */
+export const COOKERY_LEFT_ANCHORED = {
+  q: 'cookery',
+  count: 50,
+  pagesize: 10,
+  start: 1,
+  sortmethod: 'alpha',
+  searchtype: 'left-anchored',
+  directory: '/authorities/subjects/',
+  hits: [
+    {
+      suggestLabel: 'Cookery (USE Cookbooks)',
+      uri: 'http://id.loc.gov/authorities/subjects/sh2010007517',
+      aLabel: 'Cookbooks',
+      vLabel: 'Cookery',
+      token: 'sh2010007517',
+      rank: '',
+    },
+    {
+      suggestLabel: 'Cookery (USE Cooking)',
+      uri: 'http://id.loc.gov/authorities/subjects/sh2010008400',
+      aLabel: 'Cooking',
+      vLabel: 'Cookery',
+      token: 'sh2010008400',
+      rank: '',
+    },
+    {
+      suggestLabel: 'Cookery (Acorns) (USE Cooking (Acorns))',
+      uri: 'http://id.loc.gov/authorities/subjects/sh95000032',
+      aLabel: 'Cooking (Acorns)',
+      vLabel: 'Cookery (Acorns)',
+      token: 'sh95000032',
+      rank: '',
+    },
+  ],
+};
+
+/** `q=aliens&count=10` (left-anchored) — Noncitizens via vLabel "Aliens". */
+export const ALIENS_LEFT_ANCHORED = {
+  q: 'aliens',
+  count: 12,
+  pagesize: 10,
+  start: 1,
+  sortmethod: 'alpha',
+  searchtype: 'left-anchored',
+  directory: '/authorities/subjects/',
+  hits: [
+    {
+      suggestLabel: 'Aliens (USE Noncitizens)',
+      uri: 'http://id.loc.gov/authorities/subjects/sh85003545',
+      aLabel: 'Noncitizens',
+      vLabel: 'Aliens',
+      token: 'sh85003545',
+      rank: '',
+    },
+    {
+      suggestLabel: 'Aliens (Extraterrestrial beings) (USE Extraterrestrial beings)',
+      uri: 'http://id.loc.gov/authorities/subjects/sh2007000255',
+      aLabel: 'Extraterrestrial beings',
+      vLabel: 'Aliens (Extraterrestrial beings)',
+      token: 'sh2007000255',
+      rank: '',
+    },
+  ],
+};
+
+/** `q=-jazz&count=10` (left-anchored) — id.loc.gov ignores the leading exclusion hyphen and returns Jazz. */
+export const HYPHEN_JAZZ_LEFT_ANCHORED = {
+  q: '-jazz',
+  count: 89,
+  pagesize: 10,
+  start: 1,
+  sortmethod: 'alpha',
+  searchtype: 'left-anchored',
+  directory: '/authorities/subjects/',
+  hits: [
+    {
+      suggestLabel: 'Jazz',
+      uri: 'http://id.loc.gov/authorities/subjects/sh85069833',
+      aLabel: 'Jazz',
+      vLabel: 'Accordion and piano music (Jazz)',
+      token: 'sh85069833',
+      rank: '',
+    },
+  ],
+};

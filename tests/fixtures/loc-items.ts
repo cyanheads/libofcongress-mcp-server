@@ -1,6 +1,6 @@
 /**
  * @fileoverview Item records and item-search rows captured live from www.loc.gov (2026-10-14,
- * 2026-10-15, and 2026-11-13).
+ * 2026-10-15, 2026-11-13, and 2026-12-16).
  * Item records are `/item/{id}/?fo=json&at=item,resources,related_items` responses with the `item`
  * block cut to the fields the tests read and some file groups cut to a few representative entries;
  * resource keys and file-entry keys are LOC's own. Multi-page resources keep one captured file
@@ -1026,4 +1026,322 @@ export const LINCOLN_GETTYSBURG_1863_SEARCH = {
     },
   ],
   pagination: { of: 3, perpage: 12, total: 1 },
+};
+
+/**
+ * Five rows of `/search/?q=sanborn09294&c=10&fo=json` (captured 2026-12-16), each with a single
+ * `url`-bearing resource whose `files` count holds the edition's sheet total (1, 1, 6, 7, 10).
+ * Cut to the fields the search normalizer reads.
+ */
+export const SANBORN_09294_SEARCH = {
+  results: [
+    {
+      id: 'http://www.loc.gov/item/sanborn09294_001/',
+      url: 'https://www.loc.gov/item/sanborn09294_001/',
+      title: 'Sanborn Fire Insurance Map from Pullman, Whitman County, Washington.',
+      date: '1889-05',
+      description: ['May 1889. 1 sheet(s).'],
+      original_format: ['map'],
+      resources: [
+        {
+          files: 1,
+          image:
+            'https://tile.loc.gov/storage-services/service/gmd/gmd428m/g4284m/g4284pm/g4284pm_g092941889/09294_1889-0001.gif',
+          url: 'https://www.loc.gov/resource/g4284pm.g4284pm_g092941889/',
+        },
+      ],
+    },
+    {
+      id: 'http://www.loc.gov/item/sanborn09294_002/',
+      url: 'https://www.loc.gov/item/sanborn09294_002/',
+      title: 'Sanborn Fire Insurance Map from Pullman, Whitman County, Washington.',
+      date: '1891-01',
+      description: ['Jan 1891. 1 sheet(s).'],
+      original_format: ['map'],
+      resources: [
+        {
+          files: 1,
+          image:
+            'https://tile.loc.gov/storage-services/service/gmd/gmd428m/g4284m/g4284pm/g4284pm_g092941891/09294_1891-0001.gif',
+          url: 'https://www.loc.gov/resource/g4284pm.g4284pm_g092941891/',
+        },
+      ],
+    },
+    {
+      id: 'http://www.loc.gov/item/sanborn09294_003/',
+      url: 'https://www.loc.gov/item/sanborn09294_003/',
+      title: 'Sanborn Fire Insurance Map from Pullman, Whitman County, Washington.',
+      date: '1893-01',
+      description: ['Jan 1893. 6 sheet(s).'],
+      original_format: ['map'],
+      resources: [
+        {
+          files: 6,
+          image:
+            'https://tile.loc.gov/storage-services/service/gmd/gmd428m/g4284m/g4284pm/g4284pm_g092941893/09294_1893-0001.gif',
+          url: 'https://www.loc.gov/resource/g4284pm.g4284pm_g092941893/',
+        },
+      ],
+    },
+    {
+      id: 'http://www.loc.gov/item/sanborn09294_004/',
+      url: 'https://www.loc.gov/item/sanborn09294_004/',
+      title: 'Sanborn Fire Insurance Map from Pullman, Whitman County, Washington.',
+      date: '1896-03',
+      description: ['Mar 1896. 7 sheet(s).'],
+      original_format: ['map'],
+      resources: [
+        {
+          files: 7,
+          image:
+            'https://tile.loc.gov/storage-services/service/gmd/gmd428m/g4284m/g4284pm/g4284pm_g092941896/09294_1896-0001.gif',
+          url: 'https://www.loc.gov/resource/g4284pm.g4284pm_g092941896/',
+        },
+      ],
+    },
+    {
+      id: 'http://www.loc.gov/item/sanborn09294_005/',
+      url: 'https://www.loc.gov/item/sanborn09294_005/',
+      title: 'Sanborn Fire Insurance Map from Pullman, Whitman County, Washington.',
+      date: '1908-08',
+      description: ['Aug 1908. 10 sheet(s).'],
+      original_format: ['map'],
+      resources: [
+        {
+          files: 10,
+          image:
+            'https://tile.loc.gov/storage-services/service/gmd/gmd428m/g4284m/g4284pm/g4284pm_g092941908/09294_1908-0001.gif',
+          url: 'https://www.loc.gov/resource/g4284pm.g4284pm_g092941908/',
+        },
+      ],
+    },
+  ],
+  pagination: { of: 5, perpage: 10, total: 1 },
+};
+
+/**
+ * `/search/?q=cosmos000107&c=5&fo=json` (captured 2026-12-16): a sound recording with two resource
+ * entries, both `files: 1`, only the second carrying a `url` (so `page_total` is 1, matching
+ * `itemPages()`). Cut to the fields the search normalizer reads.
+ */
+export const COSMOS_000107_SEARCH = {
+  results: [
+    {
+      id: 'http://www.loc.gov/item/cosmos000107/',
+      url: 'https://www.loc.gov/item/cosmos000107/',
+      title: 'Why we should go to Mars',
+      date: '1988-10-29',
+      contributor: ['sagan, carl'],
+      original_format: ['sound recording'],
+      item: { date: '19881029' },
+      resources: [
+        {
+          files: 1,
+          image: '/static/images/original-format/sound-recording.svg',
+          media_object_id: 'E6AB0B2585990180E0438C93F0280180',
+        },
+        {
+          files: 1,
+          image: '/static/images/original-format/sound-recording.svg',
+          media_object_id: 'E6AB0B2585970180E0438C93F0280180',
+          url: 'https://www.loc.gov/resource/1958137-3-1',
+        },
+      ],
+    },
+  ],
+  pagination: { of: 1, perpage: 5, total: 1 },
+};
+
+const CRHP_DIXON_PAGE_GROUP: FileGroup = [
+  {
+    height: 443,
+    levels: 1,
+    mimetype: 'image/jpeg',
+    url: 'https://tile.loc.gov/image-services/iiif/service:afc:afc2010039:afc2010039_crhp0057_Dixon_transcript:0001/full/pct:25/0/default.jpg',
+    width: 339,
+  },
+];
+
+/**
+ * Civil Rights History Project interview `2015669156` (captured 2026-12-16): the video resource
+ * has no transcription; the 46-page transcript resource stores its TEI `<tei2>` XML under
+ * `fulltext` rather than `fulltext_file`, with no `text/plain` page entries. `item.partof` mixes
+ * one `/collections/` entry (`?fo=json`) with two `/search/` links.
+ */
+export const ORAL_HISTORY_ITEM_2015669156 = {
+  item: {
+    title:
+      'Elmer Dixon oral history interview conducted by David P. Cline in Seattle, Washington, 2013 February 28',
+    url: 'https://www.loc.gov/item/2015669156/',
+    partof: [
+      {
+        count: 157,
+        title: 'civil rights history project',
+        url: 'https://www.loc.gov/collections/civil-rights-history-project/?fo=json',
+      },
+      {
+        count: 182279,
+        title: 'american folklife center',
+        url: 'https://www.loc.gov/search/?fa=partof:american+folklife+center&fo=json',
+      },
+      {
+        count: 1903546,
+        title: 'catalog',
+        url: 'https://www.loc.gov/search/?fa=partof:catalog&fo=json',
+      },
+    ],
+  },
+  resources: [
+    {
+      caption:
+        'Elmer Dixon oral history interview conducted by David P. Cline in Seattle, Washington, 2013 February 28',
+      download_restricted: true,
+      files: [[{ mimetype: 'application/x-video' }]],
+      image:
+        'https://tile.loc.gov/storage-services/service/afc/afc2010039/afc2010039_crhp0057/afc2010039_crhp0057_mv12.gif',
+      url: 'https://www.loc.gov/resource/afc2010039.afc2010039_crhp0057_mv12/',
+      video:
+        'https://tile.loc.gov/storage-services/service/afc/afc2010039/afc2010039_crhp0057/afc2010039_crhp0057_mv12.mp4',
+    },
+    {
+      caption: '1 transcript',
+      download_restricted: false,
+      files: pageGroups(CRHP_DIXON_PAGE_GROUP, '0001', 46),
+      fulltext:
+        'https://tile.loc.gov/storage-services/service/afc/afc2010039/afc2010039_crhp0057_Dixon_transcript/afc2010039_crhp0057_Dixon_transcript.xml',
+      image:
+        'https://tile.loc.gov/storage-services/service/afc/afc2010039/afc2010039_crhp0057_Dixon_transcript/0001t.gif',
+      pdf: 'https://tile.loc.gov/storage-services/service/afc/afc2010039/afc2010039_crhp0057_Dixon_transcript/afc2010039_crhp0057_Dixon_transcript.pdf',
+      url: 'https://www.loc.gov/resource/afc2010039text.afc2010039_crhp0057_Dixon_transcript/',
+    },
+  ],
+  related_items: [],
+};
+
+/**
+ * Migrant Mother `2017762891` (captured 2026-12-16): four captioned one-page resources, a
+ * five-line newline-separated `reproduction_number` string, and one `/collections/` entry among
+ * six `partof` links.
+ */
+export const PHOTO_ITEM_2017762891 = {
+  item: {
+    title:
+      'Destitute pea pickers in California. Mother of seven children. Age thirty-two. Nipomo, California',
+    date: '1936',
+    created_published_date: '1936 March.',
+    created_published: ['1936 March.'],
+    contributor_names: ['Lange, Dorothea, photographer'],
+    reproduction_number:
+      'LC-DIG-fsa-8b29516 (digital file from original neg.)\nLC-DIG-ppmsca-12883 (digital file from print, pre-conservation)\nLC-DIG-ppmsca-23845 (digital file from print, post-conservation)\nLC-USF34-T01-009058-C (b&w film dup. neg.)\nLC-USZ62-95653 (b&w film copy neg. of an unretouched file, showing thumb)',
+    partof: [
+      {
+        count: 214,
+        title: 'lot 344',
+        url: 'https://www.loc.gov/search/?fa=partof:lot+344&fo=json',
+      },
+      {
+        count: 269,
+        title:
+          "american women: a gateway to library of congress resources for the study of women's history and culture in the united states",
+        url: 'https://www.loc.gov/search/?fa=partof:american+women:+a+gateway+to+library+of+congress+resources+for+the+study+of+women%27s+history+and+culture+in+the+united+states&fo=json',
+      },
+      {
+        count: 171513,
+        title: 'farm security administration/office of war information black-and-white negatives',
+        url: 'https://www.loc.gov/collections/fsa-owi-black-and-white-negatives/?fo=json',
+      },
+      {
+        count: 419425,
+        title: 'american memory',
+        url: 'https://www.loc.gov/search/?fa=partof:american+memory&fo=json',
+      },
+      {
+        count: 1163709,
+        title: 'prints and photographs division',
+        url: 'https://www.loc.gov/search/?fa=partof:prints+and+photographs+division&fo=json',
+      },
+      {
+        count: 1903546,
+        title: 'catalog',
+        url: 'https://www.loc.gov/search/?fa=partof:catalog&fo=json',
+      },
+    ],
+    url: 'https://www.loc.gov/item/2017762891/',
+  },
+  resources: [
+    {
+      caption: 'digital file from original neg.',
+      files: [[{ mimetype: 'image/jpeg' }]],
+      image:
+        'https://tile.loc.gov/storage-services/service/pnp/fsa/8b29000/8b29500/8b29516_150px.jpg',
+      url: 'https://www.loc.gov/resource/fsa.8b29516/',
+    },
+    {
+      caption: 'digital file of b&w film copy neg. of unretouched fileprint showing thumb',
+      files: [[{ mimetype: 'image/jpeg' }]],
+      image:
+        'https://tile.loc.gov/storage-services/service/pnp/cph/3b40000/3b41000/3b41800/3b41800_150px.jpg',
+      url: 'https://www.loc.gov/resource/cph.3b41800/',
+    },
+    {
+      caption: 'digital file of print, post-conservation',
+      files: [[{ mimetype: 'image/jpeg' }]],
+      image: 'https://tile.loc.gov/storage-services/service/pnp/ppmsca/23800/23845_150px.jpg',
+      url: 'https://www.loc.gov/resource/ppmsca.23845/',
+    },
+    {
+      caption: 'digital file of print, pre-conservation',
+      files: [[{ mimetype: 'image/jpeg' }]],
+      image: 'https://tile.loc.gov/storage-services/service/pnp/ppmsca/12800/12883_150px.jpg',
+      url: 'https://www.loc.gov/resource/ppmsca.12883/',
+    },
+  ],
+  related_items: [],
+};
+
+const SANBORN_09294_003_PAGE_GROUP: FileGroup = [
+  {
+    height: 956,
+    levels: 1,
+    mimetype: 'image/jpeg',
+    url: 'https://tile.loc.gov/image-services/iiif/service:gmd:gmd428m:g4284m:g4284pm:g4284pm_g092941893:09294_1893-0001/full/pct:12.5/0/default.jpg',
+    width: 806,
+  },
+];
+
+/**
+ * Sanborn map `sanborn09294_003` (captured 2026-12-16): omits `reproduction_number` and omits
+ * `caption` on its six-sheet resource, while listing `sanborn-maps` in `partof`.
+ */
+export const MAP_ITEM_SANBORN09294_003 = {
+  item: {
+    title: 'Sanborn Fire Insurance Map from Pullman, Whitman County, Washington.',
+    url: 'https://www.loc.gov/item/sanborn09294_003/',
+    partof: [
+      {
+        count: 35173,
+        title: 'sanborn maps',
+        url: 'https://www.loc.gov/collections/sanborn-maps/?fo=json',
+      },
+      {
+        count: 57453,
+        title: 'geography and map division',
+        url: 'https://www.loc.gov/search/?fa=partof:geography+and+map+division&fo=json',
+      },
+      {
+        count: 419425,
+        title: 'american memory',
+        url: 'https://www.loc.gov/search/?fa=partof:american+memory&fo=json',
+      },
+    ],
+  },
+  resources: [
+    {
+      files: pageGroups(SANBORN_09294_003_PAGE_GROUP, '0001', 6),
+      image:
+        'https://tile.loc.gov/storage-services/service/gmd/gmd428m/g4284m/g4284pm/g4284pm_g092941893/09294_1893-0001.gif',
+      url: 'https://www.loc.gov/resource/g4284pm.g4284pm_g092941893/',
+    },
+  ],
+  related_items: [],
 };

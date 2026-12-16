@@ -27,7 +27,7 @@ import {
 } from '@/services/http.js';
 import { daysInMonth } from './date-range.js';
 import { type ItemVolume, matchItemText } from './item-text-match.js';
-import { decodeText, htmlToText } from './loc-text.js';
+import { decodeText, foldDoubleQuotes, htmlToText } from './loc-text.js';
 import {
   lccnFromPermalink,
   newspaperIssueId,
@@ -106,7 +106,7 @@ function outOfRangePage(
   page: number,
   perPage: number,
   status: OutOfRangeStatus,
-): { items: never[]; pagination: LocPagination } {
+): { items: never[]; pagination: LocPagination; partial: false } {
   return {
     items: [],
     pagination: {
@@ -117,6 +117,7 @@ function outOfRangePage(
       hasNext: false,
       ceilingReached: status === 400,
     },
+    partial: false,
   };
 }
 
@@ -246,6 +247,65 @@ function normalizeUrl(raw: string): string {
   return raw;
 }
 
+const COLLECTION_HOSTS = new Set(['www.loc.gov', 'loc.gov']);
+const COLLECTION_PATH_RE = /^\/collections\/([^/]+)/;
+
+/**
+ * The routable collection slug from a `loc.gov` or `www.loc.gov` `/collections/<slug>/…` URL
+ * (query strings, fragments, and subpaths such as `/about-this-collection/` dropped), or undefined
+ * for any other URL, a non-default port or credentials, or a `.` / `..` segment. Shared by
+ * `browseCollections` (which keeps its title fallback) and `getItem`'s `collections` list.
+ */
+function collectionSlugFromUrl(url: string): string | undefined {
+  const parsed = URL.parse(normalizeUrl(url));
+  if (
+    !parsed ||
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    !COLLECTION_HOSTS.has(parsed.hostname) ||
+    parsed.port !== '' ||
+    parsed.username !== '' ||
+    parsed.password !== ''
+  ) {
+    return undefined;
+  }
+  const slug = COLLECTION_PATH_RE.exec(parsed.pathname)?.[1];
+  if (!slug || slug === '.' || slug === '..') return undefined;
+  return slug;
+}
+
+/** Curated `/collections/<slug>/` entries from `item.partof`, decoded and deduplicated by slug. */
+function extractCollections(partof: unknown): Array<{ slug: string; title: string }> {
+  if (!Array.isArray(partof)) return [];
+  const seen = new Set<string>();
+  const collections: Array<{ slug: string; title: string }> = [];
+  for (const entry of partof) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const { url, title } = entry as { url?: unknown; title?: unknown };
+    if (typeof url !== 'string' || typeof title !== 'string') continue;
+    const slug = collectionSlugFromUrl(url);
+    if (!slug || seen.has(slug)) continue;
+    const decodedTitle = decodeText(title).trim();
+    if (!decodedTitle) continue;
+    seen.add(slug);
+    collections.push({ slug, title: decodedTitle });
+  }
+  return collections;
+}
+
+/** Non-empty reproduction-number lines from a string or string array, decoded once and trimmed. */
+function extractReproductionNumbers(value: unknown): string[] {
+  const entries = Array.isArray(value) ? value : [value];
+  const numbers: string[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== 'string') continue;
+    for (const line of entry.split(/\r\n|\r|\n/)) {
+      const trimmed = decodeText(line).trim();
+      if (trimmed) numbers.push(trimmed);
+    }
+  }
+  return numbers;
+}
+
 /** Only this exact shape is a compact range. Slashes also occur in catalog prose. */
 const COMPACT_RANGE = /^\d{8}\/\d{8}$/;
 
@@ -298,6 +358,28 @@ function catalogedDate(...candidates: Array<string | string[] | undefined>): str
   return candidates.map(extractFirstString).find((date) => date && !isCodedDate(date));
 }
 
+/**
+ * Total pages across a search row's `url`-bearing resources, matching {@link itemPages}'s non-empty
+ * `url` rule. Returns `undefined` when `resources` is absent or empty, has no entry with a
+ * non-empty string `url`, any `url`-bearing entry lacks a non-negative safe integer `files` (no
+ * partial sum), or the sum exceeds `Number.MAX_SAFE_INTEGER`.
+ */
+function searchRowPageTotal(resources: unknown): number | undefined {
+  if (!Array.isArray(resources)) return undefined;
+  let total = 0;
+  let hasUrlResource = false;
+  for (const entry of resources) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const { url, files } = entry as { url?: unknown; files?: unknown };
+    if (typeof url !== 'string' || url.length === 0) continue;
+    if (typeof files !== 'number' || !Number.isSafeInteger(files) || files < 0) return undefined;
+    if (files > Number.MAX_SAFE_INTEGER - total) return undefined;
+    total += files;
+    hasUrlResource = true;
+  }
+  return hasUrlResource ? total : undefined;
+}
+
 function normalizeSearchResult(result: RawLocSearchResult): LocItemSummary {
   const title = extractFirstString(result.title) ?? 'Untitled';
   const description = joinedText(result.description);
@@ -332,6 +414,7 @@ function normalizeSearchResult(result: RawLocSearchResult): LocItemSummary {
   // Passed through whole: the long lists are collection landing rows, and the contributor facet's
   // top 10 cannot stand in for a collection's full list.
   const contributorTerms = extractStringArray(result.contributor);
+  const page_total = is_item ? searchRowPageTotal(result.resources) : undefined;
   return {
     id,
     title,
@@ -339,6 +422,7 @@ function normalizeSearchResult(result: RawLocSearchResult): LocItemSummary {
     ...(description && { description }),
     ...(format && { format }),
     is_item,
+    ...(page_total !== undefined && { page_total }),
     ...(contributorTerms.length > 0 && { contributor_terms: contributorTerms }),
     url,
     ...(page_url && { page_url }),
@@ -346,28 +430,83 @@ function normalizeSearchResult(result: RawLocSearchResult): LocItemSummary {
   };
 }
 
-/** The values of the facet of `type`, each with its item count; entries missing either are skipped. */
-function facetValues(facets: RawLocFacet[], type: string): LocFacetValue[] {
-  return (facets.find((facet) => facet.type === type)?.filters ?? []).flatMap(({ value, count }) =>
+/**
+ * The values of the facet of `type`, each with its item count; entries missing either are skipped.
+ * On a partial response, returns `undefined` when LOC omitted the facet type so a dropped facet is
+ * not reported as `[]`.
+ */
+function facetValues(
+  facets: RawLocFacet[],
+  type: string,
+  partial: boolean,
+): LocFacetValue[] | undefined {
+  const facet = facets.find((entry) => entry.type === type);
+  if (partial && !facet) return undefined;
+  return (facet?.filters ?? []).flatMap(({ value, count }) =>
     typeof value === 'string' && typeof count === 'number'
       ? [{ value: decodeText(value), count }]
       : [],
   );
 }
 
+/** Grouping headers (YEAR, MONTH, DAY, …) name a unit instead of a timestamp and have no `on` link. */
+const isDateGroupingHeader = ({ on, value }: NonNullable<RawLocFacet['filters']>[number]) =>
+  !on && typeof value === 'string' && /^[A-Z]+$/.test(value);
+
 /** Date labels can describe months or wider spans. Only LOC's filter link establishes years. */
-function dateFacets(facets: RawLocFacet[]): LocSearchFacets['date'] {
-  const filters = facets.find((facet) => facet.type === 'dates')?.filters ?? [];
-  return filters.flatMap(({ title, count, on, value }) => {
+function dateFacets(
+  facets: RawLocFacet[],
+  partial: boolean,
+): NonNullable<LocSearchFacets['date']> | undefined {
+  const facet = facets.find((entry) => entry.type === 'dates');
+  if (partial && !facet) return undefined;
+  const filters = facet?.filters ?? [];
+  if (partial && filters.length > 0 && filters.every(isDateGroupingHeader)) return undefined;
+  return filters.flatMap((entry) => {
+    const { title, count, on } = entry;
     if (typeof title !== 'string' || typeof count !== 'number') return [];
-    // Grouping headers (YEAR, MONTH, …) name a unit instead of a timestamp and have no on link.
-    if (!on && value && /^[A-Z]+$/.test(value)) return [];
+    if (isDateGroupingHeader(entry)) return [];
     const dates = on && URL.parse(on, LOC_BASE)?.searchParams.getAll('dates');
     const years = dates?.length === 1 && dates[0]?.match(/^(\d{4})(?:\/(\d{4}))?$/);
     const band = { label: decodeText(title), count };
     if (!years) return [band];
     return [{ ...band, date_start: Number(years[1]), date_end: Number(years[2] ?? years[1]) }];
   });
+}
+
+function buildSearchFacets(facets: RawLocFacet[], partial: boolean): LocSearchFacets {
+  const subject = facetValues(facets, 'subject', partial);
+  const location = facetValues(facets, 'location', partial);
+  const contributor = facetValues(facets, 'contributor', partial);
+  const format = facetValues(facets, 'original-format', partial)?.map((facet) => {
+    const mapped = FORMAT_BY_FACET.get(facet.value);
+    return mapped ? { ...facet, format: mapped } : facet;
+  });
+  const date = dateFacets(facets, partial);
+  return {
+    ...(subject !== undefined && { subject }),
+    ...(location !== undefined && { location }),
+    ...(contributor !== undefined && { contributor }),
+    ...(format !== undefined && { format }),
+    ...(date !== undefined && { date }),
+  };
+}
+
+function buildNewspaperFacets(facets: RawLocFacet[], partial: boolean): LocNewspaperFacets {
+  const newspaper_title = facetValues(facets, 'partof_title', partial);
+  const state = facetValues(facets, 'location_state', partial);
+  const city = facetValues(facets, 'location_city', partial);
+  const county = facetValues(facets, 'location_county', partial);
+  const language = facetValues(facets, 'language', partial);
+  const ethnic_press = facetValues(facets, 'subject_ethnicity', partial);
+  return {
+    ...(newspaper_title !== undefined && { newspaper_title }),
+    ...(state !== undefined && { state }),
+    ...(city !== undefined && { city }),
+    ...(county !== undefined && { county }),
+    ...(language !== undefined && { language }),
+    ...(ethnic_press !== undefined && { ethnic_press }),
+  };
 }
 
 /**
@@ -451,29 +590,37 @@ export type ItemPageWindow = { pageOffset: number; pageLimit: number; includeFil
 type RawItemResource = NonNullable<RawLocItemResponse['resources']>[number];
 
 /**
- * Whether a resource's `fulltext_file` is a TEI document transcription: an https tile.loc.gov URL
- * with no port or credentials whose path ends `.xml` (the American Memory `<tei2>` files of the
- * Lincoln and Bell papers, California Gold, and the Rare Book printed ephemera and pamphlets).
- * `itemPages` lists such a resource with `has_transcription` and `getNewspaperPage` reads the file,
- * so the two never disagree. The path is tested, not the whole string: a newspaper page's ALTO
- * text-service URL carries `.xml` only in its query. Book and By the People resources name a `.txt`
- * file, which is not read, and a file anywhere else is never fetched. The URL parser drops the
- * default port, so an explicit `:443` names the same request and passes. A value that is not a
- * string names no file.
+ * The normalized TEI document transcription URL of a resource (`fulltext_file`, then `fulltext`),
+ * or undefined when neither is an https tile.loc.gov URL with no port or credentials whose path
+ * ends `.xml` (the `<tei2>` and `<TEI.2>` files of American Memory manuscripts, Rare Book printed
+ * ephemera and pamphlets, and oral-history collections such as Civil Rights History Project and
+ * Veterans History Project). Both `itemPages` (`has_transcription`) and `getNewspaperPage`
+ * (document fetch) read through this helper so the two never disagree. The path is tested, not the
+ * whole string: a newspaper page's ALTO text-service URL carries `.xml` only in its query. Book and
+ * By the People resources name a `.txt` file, which is not read, and a file anywhere else is never
+ * fetched. The URL parser drops the default port, so an explicit `:443` names the same request and
+ * passes. A value that is not a string names no file.
  */
-function isTranscriptionFile(fulltextFile: unknown): fulltextFile is string {
-  if (typeof fulltextFile !== 'string') return false;
-  const link = normalizeUrl(fulltextFile);
-  if (!URL.canParse(link)) return false;
-  const { protocol, hostname, port, username, password, pathname } = new URL(link);
-  return (
-    protocol === 'https:' &&
-    hostname === 'tile.loc.gov' &&
-    port === '' &&
-    username === '' &&
-    password === '' &&
-    pathname.endsWith('.xml')
-  );
+function transcriptionFile(resource: {
+  fulltext_file?: unknown;
+  fulltext?: unknown;
+}): string | undefined {
+  for (const candidate of [resource.fulltext_file, resource.fulltext]) {
+    if (typeof candidate !== 'string') continue;
+    const link = normalizeUrl(candidate);
+    const parsed = URL.parse(link);
+    if (
+      parsed?.protocol === 'https:' &&
+      parsed.hostname === 'tile.loc.gov' &&
+      parsed.port === '' &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.pathname.endsWith('.xml')
+    ) {
+      return link;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -499,9 +646,12 @@ function itemPages(
   let pageTotal = 0;
   for (const raw of rawResources) {
     const url = raw.url ? normalizeUrl(raw.url) : undefined;
+    const caption = typeof raw.caption === 'string' ? decodeText(raw.caption).trim() : '';
+    const hasTranscription = transcriptionFile(raw) !== undefined;
     const groups = url ? (raw.files ?? []) : [];
     resources.push({
       ...(url && { url }),
+      ...(caption && { caption }),
       page_count: groups.length,
       ...(raw.image && { image: normalizeUrl(raw.image) }),
       ...(raw.pdf && { pdf: normalizeUrl(raw.pdf) }),
@@ -511,11 +661,18 @@ function itemPages(
       ...(typeof raw.download_restricted === 'boolean' && {
         download_restricted: raw.download_restricted,
       }),
-      ...(isTranscriptionFile(raw.fulltext_file) && { has_transcription: true }),
+      ...(hasTranscription && { has_transcription: true }),
     });
-    if (!url || !groups.length) continue;
-    const pageUrl = (sequence: number) => (groups.length === 1 ? url : withSequence(url, sequence));
-    volumes.push({ url, count: groups.length, pageUrl, source: raw.fulltext_derivative });
+    if (!url || (!groups.length && !hasTranscription)) continue;
+    const pageUrl = (sequence: number) => (groups.length <= 1 ? url : withSequence(url, sequence));
+    volumes.push({
+      url,
+      count: groups.length,
+      pageUrl,
+      source: groups.length ? raw.fulltext_derivative : undefined,
+      ...(hasTranscription && { hasTranscription: true }),
+    });
+    if (!groups.length) continue;
     const start = Math.max(0, window.pageOffset - pageTotal);
     const end = start + window.pageLimit - pages.length;
     groups.slice(start, end).forEach((group, i) => {
@@ -808,6 +965,11 @@ export class LocApiService {
    * one unbounded input — so it fails as the caller's `query_too_long` validation error rather
    * than an outage an identical retry would hit again.
    *
+   * Reads the literal top-level `data['options.is_partial'] === true` (LOC sends `{}` when
+   * complete, which is truthy). A partial 200 with zero rows on any page fails after a single
+   * request with `incomplete_results` (`ServiceUnavailable`, `retryable: true`) — outside the
+   * retry loop, since shard timeouts consume most of the 50 s budget.
+   *
    * Withholds the request `url` from error data for the same reason as `fetchJson` above —
    * here the query string carries the caller's own search terms.
    */
@@ -817,7 +979,7 @@ export class LocApiService {
     limit: number,
     ctx: Context,
     normalize: (result: RawLocSearchResult) => T,
-  ): Promise<{ items: T[]; pagination: LocPagination; facets: RawLocFacet[] }> {
+  ): Promise<{ items: T[]; pagination: LocPagination; facets: RawLocFacet[]; partial: boolean }> {
     const allowStatus = isBeyondRetrievalCeiling(page, limit) ? [400, 414] : [414];
     const res = await retryWithinBudget(
       async (
@@ -854,17 +1016,25 @@ export class LocApiService {
     );
     if ('outOfRange' in res) return { ...outOfRangePage(page, limit, res.outOfRange), facets: [] };
     const { data } = res;
+    const partial = data['options.is_partial'] === true;
     const items = (data.results ?? data.content?.results ?? []).map(normalize);
+    if (partial && items.length === 0) {
+      throw serviceUnavailable(
+        `${LOC_UPSTREAM} returned incomplete search results with no rows because some search shards timed out.`,
+        { reason: 'incomplete_results', retryable: true },
+      );
+    }
     const rawPagination = data.pagination ?? data.content?.pagination;
     return {
       items,
       pagination: normalizePagination(rawPagination, page, limit, items.length),
       facets: data.facets ?? [],
+      partial,
     };
   }
 
   /**
-   * Search LOC digital collections.
+   * Search LOC digital collections. Typographic double quotes in `query` are folded to ASCII `"`.
    *
    * `collectionSlug` scopes the search to one curated collection via its own endpoint, which
    * accepts the same query string and returns the same envelope as /search/. With `format`,
@@ -895,7 +1065,12 @@ export class LocApiService {
       page?: number;
     },
     ctx: Context,
-  ): Promise<{ items: LocItemSummary[]; pagination: LocPagination; facets?: LocSearchFacets }> {
+  ): Promise<{
+    items: LocItemSummary[];
+    pagination: LocPagination;
+    partial: boolean;
+    facets?: LocSearchFacets;
+  }> {
     const limit = Math.min(params.limit ?? 25, LOC_MAX_PAGE_SIZE);
     const page = params.page ?? 1;
     const formatSlug = params.format ? FORMAT_SLUG_MAP[params.format] : undefined;
@@ -908,8 +1083,10 @@ export class LocApiService {
     // `at=facets` returns the whole facet block. LOC cannot select individual facet types.
     const qs = new URLSearchParams({
       fo: 'json',
-      q: params.query,
-      at: params.includeFacets ? 'results,pagination,facets' : 'results,pagination',
+      q: foldDoubleQuotes(params.query),
+      at: params.includeFacets
+        ? 'results,pagination,facets,options.is_partial'
+        : 'results,pagination,options.is_partial',
     });
     qs.set('c', String(limit));
     qs.set('sp', String(page));
@@ -925,7 +1102,7 @@ export class LocApiService {
     }
     if (fa.length > 0) qs.set('fa', fa.join('|'));
 
-    const { items, pagination, facets } = await this.fetchSearchPage(
+    const { items, pagination, facets, partial } = await this.fetchSearchPage(
       `${endpoint}?${qs}`,
       page,
       limit,
@@ -935,18 +1112,8 @@ export class LocApiService {
     return {
       items,
       pagination,
-      ...(params.includeFacets && {
-        facets: {
-          subject: facetValues(facets, 'subject'),
-          location: facetValues(facets, 'location'),
-          contributor: facetValues(facets, 'contributor'),
-          format: facetValues(facets, 'original-format').map((facet) => {
-            const format = FORMAT_BY_FACET.get(facet.value);
-            return format ? { ...facet, format } : facet;
-          }),
-          date: dateFacets(facets),
-        },
-      }),
+      partial,
+      ...(params.includeFacets && { facets: buildSearchFacets(facets, partial) }),
     };
   }
 
@@ -1056,6 +1223,8 @@ export class LocApiService {
       languages: extractStringArray(item.language),
       locations: extractStringArray(item.location),
       former_ids: extractStringArray(item.number_former_id),
+      reproduction_numbers: extractReproductionNumbers(item.reproduction_number),
+      collections: extractCollections(item.partof),
       original_formats: extractStringArray(item.original_format),
       online_formats: extractStringArray(item.online_format),
       // typeof-guarded so a genuine access_restricted: false survives — an unrestricted
@@ -1078,9 +1247,9 @@ export class LocApiService {
   /**
    * Search historical newspaper pages via the /newspapers/ endpoint.
    *
-   * `state`, `newspaperTitle`, and `language` are ANDed into one `fa` value. With
-   * `includeFacets`, the request also asks for LOC's facet block (35–40 KB on this endpoint) and
-   * the title, state, and language facets come back as LOC's top values — each value the form its
+   * `state`, `city`, `county`, `newspaperTitle`, `language`, and `ethnicPress` are ANDed into one
+   * `fa` value. With `includeFacets`, the request also asks for LOC's facet block (35–40 KB on
+   * this endpoint) and those six facets come back as LOC's top values — each value the form its
    * filter accepts; without it, `facets` is absent.
    */
   async searchNewspapers(
@@ -1089,9 +1258,15 @@ export class LocApiService {
       /** A `dates` value from `resolveDateRange` (./date-range.ts), sent as given. */
       dates?: string;
       state?: string;
+      /** A city name as LOC's `location_city` facet indexes it, sent as given. */
+      city?: string;
+      /** A county name as LOC's `location_county` facet indexes it, sent as given. */
+      county?: string;
       newspaperTitle?: string;
       /** A language name as LOC's `language` facet indexes it (e.g. "german"), sent as given. */
       language?: string;
+      /** An ethnic press label as LOC's `subject_ethnicity` facet indexes it, sent as given. */
+      ethnicPress?: string;
       sort?: 'relevance' | 'date' | 'date_desc';
       includeFacets?: boolean;
       limit?: number;
@@ -1101,14 +1276,17 @@ export class LocApiService {
   ): Promise<{
     items: LocNewspaperPage[];
     pagination: LocPagination;
+    partial: boolean;
     facets?: LocNewspaperFacets;
   }> {
     const limit = Math.min(params.limit ?? 25, LOC_MAX_PAGE_SIZE);
     const page = params.page ?? 1;
     const qs = new URLSearchParams({
       fo: 'json',
-      q: params.query,
-      at: params.includeFacets ? 'results,pagination,facets' : 'results,pagination',
+      q: foldDoubleQuotes(params.query),
+      at: params.includeFacets
+        ? 'results,pagination,facets,options.is_partial'
+        : 'results,pagination,options.is_partial',
     });
     qs.set('c', String(limit));
     qs.set('sp', String(page));
@@ -1116,19 +1294,24 @@ export class LocApiService {
     if (params.dates) qs.set('dates', params.dates);
     const fa: string[] = [];
     // location_state, not location: location also matches city and county names, so "washington"
-    // would pull in D.C. and every Washington County. partof_title matches only a title's full
-    // catalog string (case-insensitive, no wildcard), so it is sent as given.
+    // would pull in D.C. and every Washington County. city, county, newspaperTitle, language, and
+    // ethnicPress pass through as given (no abbreviation or "county" rewriting).
     if (params.state) {
       fa.push(facetSegment('state', 'location_state', params.state, locationStateName));
     }
+    if (params.city) fa.push(facetSegment('city', 'location_city', params.city));
+    if (params.county) fa.push(facetSegment('county', 'location_county', params.county));
     if (params.newspaperTitle) {
       fa.push(facetSegment('newspaper_title', 'partof_title', params.newspaperTitle));
     }
     if (params.language) fa.push(facetSegment('language', 'language', params.language));
+    if (params.ethnicPress) {
+      fa.push(facetSegment('ethnic_press', 'subject_ethnicity', params.ethnicPress));
+    }
     if (fa.length > 0) qs.set('fa', fa.join('|'));
 
     const url = `${LOC_BASE}/newspapers/?${qs}`;
-    const { items, pagination, facets } = await this.fetchSearchPage(
+    const { items, pagination, facets, partial } = await this.fetchSearchPage(
       url,
       page,
       limit,
@@ -1146,7 +1329,10 @@ export class LocApiService {
         // state), so no single entry is the place of publication — carry the whole facet. location
         // never stands in: it mixes cities, counties, and "united states".
         const states = extractStringArray(r.location_state);
+        const cities = extractStringArray(r.location_city);
+        const counties = extractStringArray(r.location_county);
         const languages = extractStringArray(r.language);
+        const ethnicPress = extractStringArray(r.subject_ethnicity);
         const date = extractFirstString(r.date);
         return {
           url: r.url ?? '',
@@ -1154,31 +1340,30 @@ export class LocApiService {
           ...(description && { description }),
           ...(date && { date }),
           ...(states.length > 0 && { states }),
+          ...(cities.length > 0 && { cities }),
+          ...(counties.length > 0 && { counties }),
           ...(rawTitle && { newspaper_title: rawTitle }),
           ...(languages.length > 0 && { languages }),
+          ...(ethnicPress.length > 0 && { ethnic_press: ethnicPress }),
         };
       },
     );
     return {
       items,
       pagination,
-      ...(params.includeFacets && {
-        facets: {
-          newspaper_title: facetValues(facets, 'partof_title'),
-          state: facetValues(facets, 'location_state'),
-          language: facetValues(facets, 'language'),
-        },
-      }),
+      partial,
+      ...(params.includeFacets && { facets: buildNewspaperFacets(facets, partial) }),
     };
   }
 
   /**
-   * Retrieve the text of one page — newspaper, book, or manuscript — via its resource URL. The
-   * text comes from the response's top-level `fulltext_service`, the per-page text service for the
-   * requested `sp` (`text_scope: "page"`). A page with no text service whose `resource.fulltext_file`
-   * is a TEI transcription on tile.loc.gov ({@link isTranscriptionFile}) reads that file instead: the
-   * whole document's transcription, the same text on every page of it (`text_scope: "document"`),
-   * credited by `resource.fulltext_attribution`. Any other `fulltext_file` is not read: on books
+   * Retrieve the text of one page — newspaper, book, manuscript, or oral-history transcript — via
+   * its resource URL. The text comes from the response's top-level `fulltext_service`, the per-page
+   * text service for the requested `sp` (`text_scope: "page"`). A page with no text service whose
+   * `resource.fulltext_file` or `resource.fulltext` is a TEI transcription on tile.loc.gov
+   * ({@link transcriptionFile}) reads that file instead: the whole document's transcription, the
+   * same text on every page of it (`text_scope: "document"`), credited by
+   * `resource.fulltext_attribution`. Any other `fulltext_file` or `fulltext` is not read: on books
    * and By the People manuscripts it is the whole volume's plain text (the same file for every
    * page), and on newspaper pages it is the same URL as `fulltext_service`. The page fetch
    * and the text fetch share one call budget; the text leg gets whatever the page fetch left.
@@ -1249,10 +1434,7 @@ export class LocApiService {
       typeof data.fulltext_service === 'string' && data.fulltext_service.trim()
         ? data.fulltext_service
         : undefined;
-    const transcription =
-      !textService && isTranscriptionFile(res.fulltext_file)
-        ? normalizeUrl(res.fulltext_file)
-        : undefined;
+    const transcription = textService ? undefined : transcriptionFile(res);
     const attribution = transcription && extractFirstString(res.fulltext_attribution);
     const ocr = textService
       ? await this.fetchOcrText(textService, ctx, deadlineAt)
@@ -1309,8 +1491,8 @@ export class LocApiService {
   /**
    * The reading text of a document's TEI transcription ({@link teiReadingText}), or the reason it
    * cannot be had: `unavailable` when {@link fetchTileBody} could not get the file (a retry can
-   * help); `unparseable` when the file is not a `<tei2>` transcription or does not parse (a retry
-   * cannot).
+   * help); `unparseable` when the file is not a `<tei2>` or `<TEI.2>` transcription or does not
+   * parse (a retry cannot).
    */
   private async fetchTranscription(
     fileUrl: string,
@@ -1388,7 +1570,7 @@ export class LocApiService {
     return { body };
   }
 
-  /** Browse LOC curated digital collections */
+  /** Browse LOC curated digital collections. Typographic double quotes in `query` are folded to ASCII `"`. */
   async browseCollections(
     params: {
       query?: string;
@@ -1396,16 +1578,16 @@ export class LocApiService {
       page?: number;
     },
     ctx: Context,
-  ): Promise<{ items: LocCollection[]; pagination: LocPagination }> {
+  ): Promise<{ items: LocCollection[]; pagination: LocPagination; partial: boolean }> {
     const limit = Math.min(params.limit ?? 25, COLLECTION_PAGE_LIMIT_MAX);
     const page = params.page ?? 1;
-    const qs = new URLSearchParams({ fo: 'json', at: 'results,pagination' });
+    const qs = new URLSearchParams({ fo: 'json', at: 'results,pagination,options.is_partial' });
     qs.set('c', String(limit));
     qs.set('sp', String(page));
-    if (params.query) qs.set('q', params.query);
+    if (params.query) qs.set('q', foldDoubleQuotes(params.query));
 
     const url = `${LOC_BASE}/collections/?${qs}`;
-    const { items, pagination } = await this.fetchSearchPage(
+    const { items, pagination, partial } = await this.fetchSearchPage(
       url,
       page,
       limit,
@@ -1419,8 +1601,7 @@ export class LocApiService {
         // to the end of the URL misses every live result and falls through to the title — which
         // is not a route ("Aaron Copland Collection" → aaron-copland-collection, not aaron-copland).
         // The title fallback stays for URLs that genuinely lack a /collections/{slug} segment.
-        const slugMatch = itemUrl.match(/\/collections\/([^/?#]+)/);
-        const slug = slugMatch?.[1] ?? title.toLowerCase().replace(/\s+/g, '-');
+        const slug = collectionSlugFromUrl(itemUrl) ?? title.toLowerCase().replace(/\s+/g, '-');
         return {
           slug,
           title,
@@ -1432,7 +1613,7 @@ export class LocApiService {
         };
       },
     );
-    return { items, pagination };
+    return { items, pagination, partial };
   }
 }
 

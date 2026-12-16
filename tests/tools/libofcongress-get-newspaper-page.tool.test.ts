@@ -26,6 +26,8 @@ import {
   BOOK_BLANK_PAGE_3_TEXT,
   BOOK_PAGE_11,
   BOOK_PAGE_11_TEXT,
+  CRHP_DIXON_PAGE_11,
+  CRHP_DIXON_TEI_EXCERPT,
   FIRST_INAUGURAL_PAGE_1,
   FIRST_INAUGURAL_TEI,
   GETTYSBURG_NICOLAY_PAGE_1,
@@ -39,6 +41,8 @@ import {
   NEWSPAPER_PAGE_1,
   RARE_BOOK_PAMPHLET_PAGE_1,
   RARE_BOOK_PAMPHLET_TEI_EXCERPT,
+  VHP_ALEXANDER_RESOURCE,
+  VHP_ALEXANDER_TEI_EXCERPT,
 } from '../fixtures/loc-pages.js';
 import { TITANIC_OCR_EXCERPT } from '../fixtures/loc-text.js';
 import { serveByHost } from '../helpers/loc-fetch.js';
@@ -161,18 +165,21 @@ describe('locGetNewspaperPage upstream text (#65)', () => {
     },
   );
 
-  it.each(['""', '" \t "', '"'])('rejects a termless match %j before fetching', async (match) => {
-    servePage(PAGE_ITEM, 'text');
-    const result = await runToolContract(locGetNewspaperPage, { page_url: PAGE_URL, match });
-    expect(globalThis.fetch).not.toHaveBeenCalled();
-    const hint = 'Supply words or a nonempty double-quoted phrase, or omit match.';
-    expect(wireError(result)).toMatchObject({
-      code: JsonRpcErrorCode.ValidationError,
-      data: { reason: 'invalid_match', retryable: false, recovery: { hint } },
-    });
-    expect(contentText(result)).toContain('reason invalid_match');
-    expect(renderedContentText(result)).toContain(hint);
-  });
+  it.each(['""', '" \t "', '"', '\u201c\u201d', '\u201c   \u201d', '\u00ab\u00bb', '\u201c'])(
+    'rejects a termless match %j before fetching',
+    async (match) => {
+      servePage(PAGE_ITEM, 'text');
+      const result = await runToolContract(locGetNewspaperPage, { page_url: PAGE_URL, match });
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+      const hint = 'Supply words or a nonempty double-quoted phrase, or omit match.';
+      expect(wireError(result)).toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'invalid_match', retryable: false, recovery: { hint } },
+      });
+      expect(contentText(result)).toContain('reason invalid_match');
+      expect(renderedContentText(result)).toContain(hint);
+    },
+  );
 
   describe('text slices (#94)', () => {
     it('follows offsets across supplementary characters, whitespace and Markdown on both surfaces', async () => {
@@ -1627,6 +1634,67 @@ describe('locGetNewspaperPage', () => {
           expect(renderedContentText(result)).toContain(sc.notice);
         }
         expect(seen).toEqual(all);
+      });
+
+      it('treats typographic double quotes as phrase delimiters and keeps verbatim passages (#114)', async () => {
+        serveDocument(FIRST_INAUGURAL_PAGE_1, tileFile(FIRST_INAUGURAL_TEI));
+        const ascii = await runToolContract(locGetNewspaperPage, {
+          page_url: FIRST_INAUGURAL,
+          match: '"shall be delivered up"',
+        });
+        const curly = await runToolContract(locGetNewspaperPage, {
+          page_url: FIRST_INAUGURAL,
+          match: '\u201cshall be delivered up\u201d',
+        });
+        expect(structured(ascii).match_count).toBe(2);
+        expect(structured(curly).match_count).toBe(2);
+        expect(structured(curly).matches).toEqual(structured(ascii).matches);
+        const passages = structured(curly).matches as string[];
+        expect(passages.some((p) => p.includes('\u201cshall be delivered up,\u201d'))).toBe(true);
+        expect(passages.some((p) => p.includes(' \u2014 '))).toBe(true);
+        expect(contentText(curly)).toContain('**Match count:** 2');
+        expect(String(locGetNewspaperPage.input.shape.match.description)).toMatch(
+          /typographic double quotes/i,
+        );
+      });
+    });
+
+    describe('oral-history transcripts (#113)', () => {
+      it('reads CRHP Dixon transcript via fulltext with ?sp=1 and emits no bare-URL default-page notice', async () => {
+        const pageUrl =
+          'https://www.loc.gov/resource/afc2010039text.afc2010039_crhp0057_Dixon_transcript/?sp=1';
+        const spy = serveDocument(CRHP_DIXON_PAGE_11, tileFile(CRHP_DIXON_TEI_EXCERPT));
+        const result = await runToolContract(locGetNewspaperPage, { page_url: pageUrl });
+        expect(result.isError).toBeFalsy();
+        const sc = structured(result);
+        expect(sc).toMatchObject({
+          item_id: '2015669156',
+          sequence: 1,
+          segment_count: 46,
+          ocr_available: true,
+          text_scope: 'document',
+        });
+        expect(sc).not.toHaveProperty('notice');
+        expect(contentText(result)).toContain('Civil Rights History Project');
+        expect(tileRequests(spy)).toEqual([CRHP_DIXON_PAGE_11.resource.fulltext]);
+      });
+
+      it('reads VHP <TEI.2> transcript via fulltext_file on both surfaces', async () => {
+        const pageUrl = 'https://www.loc.gov/resource/afc2001001.85911.sr0001001/';
+        const spy = serveDocument(VHP_ALEXANDER_RESOURCE, tileFile(VHP_ALEXANDER_TEI_EXCERPT));
+        const result = await runToolContract(locGetNewspaperPage, { page_url: pageUrl });
+        expect(result.isError).toBeFalsy();
+        const sc = structured(result);
+        expect(sc).toMatchObject({ ocr_available: true, text_scope: 'document' });
+        expect(sc).not.toHaveProperty('notice');
+        expect(String(sc.ocr_text)).toContain('Stephen J. McHugh');
+        expect(contentText(result)).toContain('Mark Stephen Alexander, Sr.');
+        expect(tileRequests(spy)).toEqual([VHP_ALEXANDER_RESOURCE.resource.fulltext_file]);
+      });
+
+      it('describes oral-history transcripts and drops the too-sparse page-marker claim', () => {
+        expect(locGetNewspaperPage.description).toMatch(/oral-history/i);
+        expect(locGetNewspaperPage.output.shape.text_scope.description).not.toContain('too sparse');
       });
     });
   });

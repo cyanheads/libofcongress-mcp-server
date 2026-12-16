@@ -368,3 +368,166 @@ export const LUSITANIA_1915_KLINGON_EMPTY = JSON.stringify({
     },
   ],
 });
+
+/**
+ * `q=uncle sams advice on flu&dates=1918-10-18/1918-10-18&fa=location_state:washington` with
+ * `at=results,pagination,facets,options.is_partial&c=2` — partial 200 with zero rows and only the
+ * `object-type` and grouping-header `dates` facets remaining.
+ */
+export const FLU_1918_10_18_PARTIAL_EMPTY = JSON.stringify({
+  'options.is_partial': true,
+  results: [],
+  pagination: { current: 1, from: 0, of: 0, perpage: 2, results: '0 - 0', to: 0, total: 1 },
+  facets: [
+    {
+      type: 'object-type',
+      title: 'Display Level',
+      filters: [
+        { value: 'All', count: 0, title: 'All' },
+        { value: 'Titles', count: 0, title: 'Titles' },
+        { value: 'Issues', count: 0, title: 'Issues' },
+        { value: 'Pages (Full Text)', count: 0, title: 'Pages (Full Text)' },
+      ],
+    },
+    {
+      type: 'dates',
+      title: 'Date',
+      filters: [{ value: 'DAY', count: 0, on: null, title: '1918-10-18/1918-10-18' }],
+    },
+  ],
+});
+
+/**
+ * `q=influenza&dates=1918-10-01/1918-12-31&fa=subject_ethnicity:african american` with
+ * `at=results,pagination,options.is_partial&c=2` — partial 200 with rows carrying `location_city`,
+ * `location_county`, and `subject_ethnicity`, and no `facets` key.
+ */
+export const INFLUENZA_1918_AFRICAN_AMERICAN_PARTIAL = JSON.stringify({
+  'options.is_partial': true,
+  results: [
+    {
+      url: 'https://www.loc.gov/resource/sn96060881/1918-11-02/ed-1/?sp=8&q=influenza',
+      title: 'Image 8 of Phoenix tribune (Phoenix, Ariz.), November 2, 1918',
+      date: '1918-11-02',
+      description: [
+        'PAGE EIGHT SCOTT COLORED WAR SECTY MAN OF BIG ATTAINMENTS Newnrker Who Met Him Gives Im pressions of Him at Work By Robert A Travis In Newark N J Daily Ledger Oct',
+      ],
+      location_city: ['phoenix'],
+      location_county: ['maricopa'],
+      location_state: ['arizona'],
+      subject_ethnicity: ['african american'],
+      partof_title: ['phoenix tribune (phoenix, ariz.) 1918-193?'],
+      language: ['english'],
+    },
+    {
+      url: 'https://www.loc.gov/resource/sn87093353/1918-10-12/ed-1/?sp=4&q=influenza',
+      title: "Image 4 of Cayton's weekly (Seattle, Wash.), October 12, 1918",
+      date: '1918-10-12',
+      description: [
+        'HOW TO FIGHT SPANISH INFLUENZA An old enemy is with us again although under a new name say various editorial ob servers in noting the epidemic of Spanish influenza',
+      ],
+      location_city: ['seattle'],
+      location_county: ['king'],
+      location_state: ['washington'],
+      subject_ethnicity: ['african american'],
+      partof_title: ["cayton's weekly (seattle, wash.) 1916-1921"],
+      language: ['english'],
+    },
+  ],
+  pagination: { current: 1, from: 1, of: 212, perpage: 2, results: '1 - 2', to: 2, total: 106 },
+});
+
+/**
+ * `q=titanic&dates=1912-04-16/1912-04-16&c=1&at=results,pagination,facets,options.is_partial` —
+ * partial 200 with 1 row (which carries `location_city` without `location_county` or
+ * `subject_ethnicity`) and `partof_title`, `location_state`, `location_county`, `location_city`,
+ * and `language` facets; `subject_ethnicity` is absent.
+ */
+export const TITANIC_1912_04_16_PARTIAL_FACETS = JSON.stringify({
+  'options.is_partial': true,
+  results: [
+    {
+      url: 'https://www.loc.gov/resource/sn82014248/1912-04-16/ed-1/?sp=12&q=titanic',
+      title: 'Image 12 of Daily Kennebec journal (Augusta, Me.), April 16, 1912',
+      date: '1912-04-16',
+      description: [
+        'WARRANT ISSUED IN THE LYNN MURDER CASE Continued from Page One Moss left Stockton about four welts ago His aunt Miss Orpha Marsh adopted daughter of the late Ja',
+      ],
+      location_state: ['maine'],
+      location_city: ['augusta'],
+      partof_title: ['daily kennebec journal (augusta, me.) 1870-1975 [microfilm reel]'],
+      language: ['english'],
+    },
+  ],
+  pagination: { current: 1, from: 1, of: 10, perpage: 1, results: '1 - 1', to: 1, total: 10 },
+  facets: [
+    {
+      type: 'partof_title',
+      title: 'Title',
+      filters: [
+        {
+          value: 'daily kennebec journal (augusta, me.) 1870-1975 [microfilm reel]',
+          count: 3,
+          title: 'Daily Kennebec Journal (Augusta, Me.) 1870 to 1975 [Microfilm Reel]',
+        },
+        {
+          value: 'the daily missoulian (missoula, mont.) 1904-1961',
+          count: 3,
+          title: 'The Daily Missoulian (Missoula, Mont.) 1904 to 1961',
+        },
+        {
+          value: 'the hattiesburg news (hattiesburg, miss.) 1908-1917',
+          count: 2,
+          title: 'The Hattiesburg News (Hattiesburg, Miss.) 1908 to 1917',
+        },
+        {
+          value: 'fergus county democrat (lewistown, mont.) 1904-1919',
+          count: 1,
+          title: 'Fergus County Democrat (Lewistown, Mont.) 1904 to 1919',
+        },
+        {
+          value: 'the caucasian (shreveport, la.) 1900-192?',
+          count: 1,
+          title: 'The Caucasian (Shreveport, La.) 1900-192?',
+        },
+      ],
+    },
+    {
+      type: 'location_state',
+      title: 'State/Province',
+      filters: [
+        { value: 'montana', count: 4, title: 'Montana' },
+        { value: 'maine', count: 3, title: 'Maine' },
+        { value: 'mississippi', count: 2, title: 'Mississippi' },
+        { value: 'louisiana', count: 1, title: 'Louisiana' },
+      ],
+    },
+    {
+      type: 'location_county',
+      title: 'County',
+      filters: [
+        { value: 'missoula', count: 3, title: 'Missoula' },
+        { value: 'forrest', count: 2, title: 'Forrest' },
+        { value: 'perry', count: 2, title: 'Perry' },
+        { value: 'caddo', count: 1, title: 'Caddo' },
+        { value: 'fergus', count: 1, title: 'Fergus' },
+      ],
+    },
+    {
+      type: 'location_city',
+      title: 'City',
+      filters: [
+        { value: 'augusta', count: 3, title: 'Augusta' },
+        { value: 'missoula', count: 3, title: 'Missoula' },
+        { value: 'hattiesburg', count: 2, title: 'Hattiesburg' },
+        { value: 'lewistown', count: 1, title: 'Lewistown' },
+        { value: 'shreveport', count: 1, title: 'Shreveport' },
+      ],
+    },
+    {
+      type: 'language',
+      title: 'Language',
+      filters: [{ value: 'english', count: 10, title: 'English' }],
+    },
+  ],
+});

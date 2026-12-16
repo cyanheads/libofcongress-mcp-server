@@ -18,7 +18,11 @@ import {
   AERIAL_PHOTOG_KEYWORD,
   AERIAL_PHOTOG_LEFT_ANCHORED,
   AERIAL_PHOTOGRAPHY_KEYWORD,
+  CHILDRENS_LITERATURE_KEYWORD,
+  CHILDRENS_LITERATURE_LEFT_ANCHORED,
   CIVIL_WAR_KEYWORD,
+  COOKERY_KEYWORD,
+  COOKERY_LEFT_ANCHORED,
   WORLD_WAR_1939_KEYWORD,
 } from '../fixtures/lc-subject-suggest.js';
 import { ATT_SUBJECT_SUGGEST } from '../fixtures/loc-text.js';
@@ -136,11 +140,17 @@ describe('locSearchSubjects', () => {
     answer(page(1, 1));
     const result = await runToolContract(locSearchSubjects, { query: ` ${query} ` });
     expect(result.isError).toBeFalsy();
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const expectedCalls = query === '*' || query.startsWith('-') ? 1 : 2;
+    expect(fetchSpy).toHaveBeenCalledTimes(expectedCalls);
     expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('q')).toBe(query);
+    if (expectedCalls === 2) {
+      const exactParams = new URL(String(fetchSpy.mock.calls[1]![0])).searchParams;
+      expect(exactParams.get('searchtype')).toBeNull();
+      expect(exactParams.get('count')).toBe('10');
+    }
   });
 
-  it.each(['!!!', '...', '---', '&', '@', '**', ' 、 '])(
+  it.each(['!!!', '...', '---', '&', '@', '**', ' 、 ', '\u201c\u201d', '\u2013', '\u2014'])(
     'rejects a punctuation-only query %s before a wildcard lookup',
     async (query) => {
       answer(page(1, 513378));
@@ -163,9 +173,9 @@ describe('locSearchSubjects', () => {
   );
 
   it('reports a rejected heading query on both surfaces without exposing the request', async () => {
-    fetchSpy.mockResolvedValueOnce(new Response('bad syntax', { status: 400 }));
+    fetchSpy.mockImplementation(async () => new Response('bad syntax', { status: 400 }));
     const result = await runToolContract(locSearchSubjects, { query: 'jazz -' });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(wireError(result)).toMatchObject({
       code: JsonRpcErrorCode.ValidationError,
       data: { reason: 'invalid_query', field: 'query', retryable: false, status: 400 },
@@ -226,11 +236,14 @@ describe('locSearchSubjects', () => {
     expect(structured(past)).not.toHaveProperty('next_offset');
     expect(contentText(past)).toContain('Offset 302 is past the 302 matching headings');
     expect(contentText(past)).not.toContain('No LCSH headings matched');
-    expect(
-      fetchSpy.mock.calls.every(
-        ([url]) => new URL(String(url)).searchParams.get('searchtype') === 'keyword',
-      ),
-    ).toBe(true);
+    const nonKeyword = fetchSpy.mock.calls.filter(
+      ([url]) => new URL(String(url)).searchParams.get('searchtype') !== 'keyword',
+    );
+    expect(nonKeyword).toHaveLength(1);
+    expect(Object.fromEntries(new URL(String(nonKeyword[0]![0])).searchParams)).toEqual({
+      q: 'music',
+      count: '10',
+    });
     const walked: string[] = [];
     let offset = 0;
     for (const limit of [1, 2, 5, 7, 50, 250]) {
@@ -419,7 +432,7 @@ describe('locSearchSubjects', () => {
 
     const result = await runToolContract(locSearchSubjects, { query: 'aerial photog', limit: 3 });
 
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
     const sc = structured(result);
     expect(sc.subjects).toEqual(
       AERIAL_PHOTOG_LEFT_ANCHORED.hits.map((h) => ({ label: h.aLabel, uri: h.uri })),
@@ -703,5 +716,180 @@ describe('locSearchSubjects', () => {
     expect(locSearchSubjects.description).toContain(
       '"Aerial photography" not "Photography, Aerial"',
     );
+  });
+
+  describe('typographic exclusion dashes, promotion, and abbreviated-place note (#114, #116)', () => {
+    it.each([
+      ['\u2013jazz', '-jazz'],
+      ['music \u2013jazz', 'music -jazz'],
+      ['World War, 1939\u20131945', 'World War, 1939\u20131945'],
+      ['United States \u2014 History', 'United States \u2014 History'],
+    ])('sends and echoes %j as %j, including in empty-result notices', async (query, expected) => {
+      answer(page(0, 0), page(0, 0, 'left-anchored'));
+      const result = await runToolContract(locSearchSubjects, { query });
+      expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('q')).toBe(expected);
+      const sc = structured(result);
+      expect(sc.effectiveQuery).toBe(expected);
+      expect(sc.notice).toBe(EMPTY_NOTICE(expected));
+      expect(renderedContentText(result)).toContain(EMPTY_NOTICE(expected));
+    });
+
+    it('promotes an exact heading across a folded apostrophe on both surfaces', async () => {
+      answer({
+        count: 2,
+        hits: [
+          {
+            aLabel: "Children's literature, Commonwealth (English)",
+            uri: 'http://id.loc.gov/authorities/subjects/sh1',
+          },
+          { aLabel: "Children's literature", uri: 'http://id.loc.gov/authorities/subjects/sh2' },
+        ],
+      });
+      const result = await runToolContract(locSearchSubjects, {
+        query: 'children\u2019s literature',
+      });
+      const subjects = structured(result).subjects as Array<{ label: string }>;
+      expect(subjects[0]!.label).toBe("Children's literature");
+      expect(structured(result).effectiveQuery).toBe('children\u2019s literature');
+      expect(contentText(result).indexOf("## Children's literature\n")).toBeLessThan(
+        contentText(result).indexOf("## Children's literature, Commonwealth"),
+      );
+    });
+
+    it('documents exclusion-dash normalization and the abbreviated-place count split', () => {
+      expect(String(locSearchSubjects.input.shape.query.description)).toMatch(/typographic dash/i);
+      expect(String(locSearchSubjects.enrichment?.effectiveQuery.description)).toMatch(
+        /exclusion dash/i,
+      );
+      expect(String(locSearchSubjects.output.shape.subjects.description)).toMatch(
+        /abbreviated place.*dotted and undotted/i,
+      );
+    });
+  });
+
+  describe('exact_matches schema, format parity, and degraded notice (#117)', () => {
+    it("returns exact_matches separately from subjects, total, and next_offset for children's literature", async () => {
+      answer(CHILDRENS_LITERATURE_KEYWORD, CHILDRENS_LITERATURE_LEFT_ANCHORED);
+      const result = await runToolContract(locSearchSubjects, {
+        query: "children's literature",
+        limit: 5,
+      });
+      const sc = structured(result);
+      expect(sc.total).toBe(5);
+      expect(sc.next_offset).toBe(5);
+      expect(sc.exact_matches).toEqual([
+        {
+          label: "Children's literature",
+          uri: 'http://id.loc.gov/authorities/subjects/sh85023598',
+        },
+        {
+          label: 'Juvenile literature',
+          uri: 'http://id.loc.gov/authorities/subjects/sh2026001146',
+          matched_variant: "Children's literature",
+        },
+        {
+          label: 'Juvenile literature',
+          uri: 'http://id.loc.gov/authorities/subjects/sh99001674',
+          matched_variant: "Children's literature",
+        },
+      ]);
+      const text = contentText(result);
+      expect(text).toContain('**Exact matches:**');
+      expect(text).toContain('sh85023598');
+      expect(text).toContain('Juvenile literature');
+      expect(text).toContain('sh2026001146');
+      expect(text).toContain('sh99001674');
+      expect(text).toContain("matched variant: Children's literature");
+      expect(text.indexOf('**Exact matches:**')).toBeLessThan(
+        text.indexOf("## Children's literature, Commonwealth"),
+      );
+    });
+
+    it('renders cookery variant matches and documents dual-form indexing on matched_variant', async () => {
+      answer(COOKERY_KEYWORD, COOKERY_LEFT_ANCHORED);
+      const result = await runToolContract(locSearchSubjects, { query: 'cookery', limit: 50 });
+      const sc = structured(result);
+      expect(sc.exact_matches).toEqual([
+        {
+          label: 'Cookbooks',
+          uri: 'http://id.loc.gov/authorities/subjects/sh2010007517',
+          matched_variant: 'Cookery',
+        },
+        {
+          label: 'Cooking',
+          uri: 'http://id.loc.gov/authorities/subjects/sh2010008400',
+          matched_variant: 'Cookery',
+        },
+      ]);
+      const exactSchema = locSearchSubjects.output.shape.exact_matches;
+      expect(exactSchema).toBeDefined();
+      expect(String(exactSchema!.unwrap().element.shape.matched_variant.description)).toMatch(
+        /aliens.*noncitizens/i,
+      );
+    });
+
+    it('omits exact_matches and appends a notice when only the exact lookup fails', async () => {
+      fetchSpy.mockImplementation(async (url) => {
+        const parsed = new URL(String(url));
+        if (parsed.hostname !== 'id.loc.gov') throw new Error(`unexpected host ${parsed.hostname}`);
+        return parsed.searchParams.get('searchtype') === 'keyword'
+          ? json(WORLD_WAR_1939_KEYWORD)
+          : new Response('unavailable', { status: 503 });
+      });
+      const result = await runToolContract(locSearchSubjects, {
+        query: 'world war 1939',
+        limit: 3,
+      });
+      expect(result.isError).toBeFalsy();
+      const sc = structured(result);
+      expect(sc.total).toBe(3);
+      expect(sc).not.toHaveProperty('exact_matches');
+      expect(String(sc.notice)).toMatch(/exact[- ]match/i);
+      expect(renderedContentText(result)).toContain(String(sc.notice));
+    });
+
+    it('avoids contradicting exact_matches when folded lookup matches while matchCount is 0', async () => {
+      fetchSpy.mockImplementation(async (url) => {
+        const params = new URL(String(url)).searchParams;
+        if (params.get('searchtype') === 'keyword') return json(page(0, 0));
+        if (params.get('count') === '10') {
+          return json({
+            count: 1,
+            hits: [
+              {
+                aLabel: "Foo's note",
+                uri: 'http://id.loc.gov/authorities/subjects/sf1',
+                vLabel: '',
+              },
+            ],
+          });
+        }
+        return json(page(0, 0, 'left-anchored'));
+      });
+      const result = await runToolContract(locSearchSubjects, { query: 'foo\u2019s note' });
+      const sc = structured(result);
+      expect(sc.exact_matches).toEqual([
+        { label: "Foo's note", uri: 'http://id.loc.gov/authorities/subjects/sf1' },
+      ]);
+      expect(String(sc.notice)).toContain('in subjects');
+      expect(String(sc.notice)).toContain('exact_matches');
+      expect(String(sc.notice)).not.toContain('Try broader or different terms.');
+      expect(renderedContentText(result)).toContain(String(sc.notice));
+    });
+
+    it('omits "while the matching headings page is still returned" when matchCount is 0 and exact lookup failed', async () => {
+      fetchSpy.mockImplementation(async (url) => {
+        const params = new URL(String(url)).searchParams;
+        if (params.get('searchtype') === 'keyword') return json(page(0, 0));
+        if (params.get('count') === '10') return new Response('down', { status: 503 });
+        return json(page(0, 0, 'left-anchored'));
+      });
+      const result = await runToolContract(locSearchSubjects, { query: 'baz\u2019s note' });
+      const sc = structured(result);
+      expect(String(sc.notice)).toContain('exact_matches is omitted.');
+      expect(String(sc.notice)).not.toContain('while the matching headings page is still returned');
+      expect(String(sc.notice)).toContain('No LCSH headings matched "baz\u2019s note".');
+      expect(renderedContentText(result)).toContain(String(sc.notice));
+    });
   });
 });

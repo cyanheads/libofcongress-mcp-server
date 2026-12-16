@@ -51,6 +51,25 @@ describe('matchTerms', () => {
     ['a.*b ( [', ['a.*b', '(', '[']],
     ['', []],
     ['   ', []],
+    ['\u201cshall be delivered up\u201d', ['shall be delivered up']],
+    ['\u201echurch school\u201c', ['church school']],
+    ['\u00abchurch school\u00bb', ['church school']],
+    ['\uff02church school\uff02', ['church school']],
+    ['\u201ffoo\u201d', ['foo']],
+    ['\u201cfoo\u201d "foo" \u00abfoo\u00bb', ['foo']],
+    ['\u201cfoo bar', ['foo bar']],
+    ['\u201c\u201d', []],
+    ['\u201c   \u201d', []],
+    ['\u201c\t\n\u201d', []],
+    ['\u00ab\u00bb', []],
+    ['\u201c', []],
+    ['\u201d', []],
+    ['\u201c\u201d \u201c \u201d titanic', ['titanic']],
+    ['women\u2019s', ["women's"]],
+    ['\u2018a\u2019 \u201ab\u201b \uff07c', ["'a'", "'b'", "'c"]],
+    ['1861\u20131865 a\u2010b\u2011c\u2012d\u2014e\u2212f', ['1861-1865', 'a-b-c-d-e-f']],
+    ['a\u2015b \u2039c\u203a', ['a\u2015b', '\u2039c\u203a']],
+    ['cafe\u0301', ['caf\u00e9']],
   ])('reads %j as %j', (match, terms) => {
     expect(matchTerms(match)).toEqual(terms);
   });
@@ -125,6 +144,68 @@ describe('matchPageText', () => {
     expect(matchPageText(filler(5000), 'titanic')).toEqual(none);
     expect(matchPageText('', 'titanic')).toEqual(none);
     expect(matchPageText('titanic', '""')).toEqual(none);
+  });
+
+  it('folds all 18 typographic quotes and dashes 1:1 on both sides while keeping verbatim passages and offsets', () => {
+    const doubleQuotes = ['\u201c', '\u201d', '\u201e', '\u201f', '\u00ab', '\u00bb', '\uff02'];
+    for (const q of doubleQuotes) {
+      const text = `${filler(400)}x${q}y${filler(400)}`;
+      const at = text.indexOf(`x${q}y`);
+      expect(matchPageText(text, 'x"y')).toEqual({
+        cut: false,
+        matchCount: 1,
+        passages: [text.slice(at - MATCH_CONTEXT_CHARS, at + 3 + MATCH_CONTEXT_CHARS)],
+      });
+      expect(matchPageText('before x"y after', `x${q}y`)).toEqual({
+        cut: false,
+        matchCount: 1,
+        passages: ['before x"y after'],
+      });
+    }
+    const singleQuotes = ['\u2018', '\u2019', '\u201a', '\u201b', '\uff07'];
+    for (const q of singleQuotes) {
+      const text = `a${q}b`;
+      expect(matchPageText(text, "a'b")).toEqual({ cut: false, matchCount: 1, passages: [text] });
+      expect(matchPageText("a'b", `a${q}b`)).toEqual({
+        cut: false,
+        matchCount: 1,
+        passages: ["a'b"],
+      });
+    }
+    const dashes = ['\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2212'];
+    for (const d of dashes) {
+      const text = `a${d}b`;
+      expect(matchPageText(text, 'a-b')).toEqual({ cut: false, matchCount: 1, passages: [text] });
+      expect(matchPageText('a-b', `a${d}b`)).toEqual({
+        cut: false,
+        matchCount: 1,
+        passages: ['a-b'],
+      });
+    }
+    // Non-goals: U+2015 horizontal bar and single guillemets stay distinct.
+    expect(matchPageText('a\u2015b', 'a-b').matchCount).toBe(0);
+    expect(matchPageText('\u2039a\u203a', "'a'").matchCount).toBe(0);
+  });
+
+  it('NFC-normalizes match only so page offsets stay 1:1 with NFD and surrogate-pair prefixes', () => {
+    const nfcPage = `${filler(350)}caf\u00e9\u2019s${filler(350)}`;
+    const at = nfcPage.indexOf('caf\u00e9\u2019s');
+    expect(matchPageText(nfcPage, "cafe\u0301's")).toEqual({
+      cut: false,
+      matchCount: 1,
+      passages: [nfcPage.slice(at - MATCH_CONTEXT_CHARS, at + 6 + MATCH_CONTEXT_CHARS)],
+    });
+    // Page text itself is not normalized: NFD page does not match NFC term, and an NFD prefix keeps offsets exact.
+    expect(matchPageText('cafe\u0301', 'caf\u00e9').matchCount).toBe(0);
+    const nfdPrefixed = `e\u0301${filler(350)}\u{1f58b} \u201chello\u201d${filler(350)}`;
+    const helloAt = nfdPrefixed.indexOf('hello');
+    expect(matchPageText(nfdPrefixed, '\u201chello\u201d')).toEqual({
+      cut: false,
+      matchCount: 1,
+      passages: [
+        nfdPrefixed.slice(helloAt - MATCH_CONTEXT_CHARS, helloAt + 5 + MATCH_CONTEXT_CHARS),
+      ],
+    });
   });
 
   it('merges overlapping windows into one passage while it stays within 1,200 characters', () => {
@@ -468,6 +549,21 @@ describe('matchPageText scan time', () => {
     ['66 terms over text that holds them all', manyTerms, (n) => repeatTo(manyTerms, n)],
     ['a long digit run with no occurrence', 'titanic', (n) => repeatTo('0123456789', n)],
     ['non-ASCII letters', 'é', (n) => repeatTo('ÉéÀà', n)],
+    [
+      'repeated typographic quotes and dashes',
+      '\u201ca\u201d',
+      (n) => repeatTo('\u201ca\u201d\u2019\u2014', n),
+    ],
+    [
+      'section prefix lines with trailing newline',
+      '\u00a71 x',
+      (n) => `${repeatTo('\u00a71 x', n - 2)}\ny`,
+    ],
+    [
+      'repeated CRLF whitespace with typographic phrase',
+      '\u201ca b\u201d',
+      (n) => repeatTo('  \r\n', n),
+    ],
     // Selection paths: a rare term placed first, then a single-letter term on every character.
     ['a rare term at the end, a common one everywhere', 'a zq', (n) => `${'a'.repeat(n - 2)}zq`],
     [
@@ -485,6 +581,20 @@ describe('matchPageText scan time', () => {
     ],
   ])('grows linearly with page length: %s', (_name, match, make) => {
     const { largeMs, ratio } = cpuScaling((text) => matchPageText(text, match), make);
+    expect(ratio).toBeLessThan(256);
+    expect(largeMs).toBeLessThan(250);
+  });
+
+  it.each<[string, (n: number) => string]>([
+    ['repeated curly openers', (n) => '\u201c'.repeat(n)],
+    ['unclosed curly opener plus run', (n) => `\u201c${'a'.repeat(n - 1)}`],
+    ['repeated curly phrases', (n) => repeatTo('\u201ca\u201d ', n)],
+    ['CRLF whitespace', (n) => repeatTo('  \r\n', n)],
+    ['section prefix lines with trailing newline', (n) => `${repeatTo('\u00a71 x', n - 2)}\ny`],
+    ['em dashes', (n) => '\u2014'.repeat(n)],
+    ['spaced en dashes', (n) => repeatTo(' \u2013 ', n)],
+  ])('matchTerms grows linearly: %s', { timeout: 0 }, (_name, make) => {
+    const { largeMs, ratio } = cpuScaling(matchTerms, make);
     expect(ratio).toBeLessThan(256);
     expect(largeMs).toBeLessThan(250);
   });

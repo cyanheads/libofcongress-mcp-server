@@ -5,9 +5,15 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { noticeWriter, pageSizeClampNotice, renderNotice } from '@/mcp-server/tools/notices.js';
+import {
+  noticeWriter,
+  pageSizeClampNotice,
+  partialResultsNotice,
+  renderNotice,
+} from '@/mcp-server/tools/notices.js';
 import { inlineText, lineText } from '@/mcp-server/tools/render-text.js';
 import { COLLECTION_PAGE_LIMIT_MAX, getLocApiService } from '@/services/loc-api/loc-api-service.js';
+import { foldDoubleQuotes } from '@/services/loc-api/loc-text.js';
 import { limitExceeded, pageLimitFor } from '@/services/page-limit.js';
 
 const TOOL_NAME = 'libofcongress_browse_collections';
@@ -23,7 +29,7 @@ export const locBrowseCollections = tool(TOOL_NAME, {
       .string()
       .optional()
       .describe(
-        'Optional keyword to filter collections by name or description. Omit to list all collections.',
+        'Optional keyword to filter collections by name or description. Typographic double quotes (e.g., curly quotes, guillemets) are folded to ASCII `"` for phrase searches; apostrophes and dashes stay as given. Omit to list all collections.',
       ),
     limit: z
       .number()
@@ -72,6 +78,12 @@ export const locBrowseCollections = tool(TOOL_NAME, {
     page: z.number().describe('Current 1-indexed page number.'),
     pages: z.number().describe('Total number of pages available.'),
     has_next: z.boolean().describe('True when more pages are available after this one.'),
+    partial: z
+      .literal(true)
+      .optional()
+      .describe(
+        'Present and true only when LOC returned a partial response because some search shards timed out. Absent when complete.',
+      ),
   }),
 
   // Agent-facing success-path context — result count and empty-result guidance. Reaches
@@ -92,7 +104,7 @@ export const locBrowseCollections = tool(TOOL_NAME, {
       .string()
       .optional()
       .describe(
-        'Recovery hint when results are empty or a page is out of range — suggests broadening the keyword or removing filters — plus disclosure of a capped limit. Absent on ordinary result pages.',
+        'Recovery hint when results are empty or a page is out of range — suggests broadening the keyword or removing filters — plus disclosure of a capped limit or of a partial response (total and pages as lower bounds, possible missing rows, and has_next: false not proving the end). Absent on ordinary complete result pages.',
       ),
   },
 
@@ -134,6 +146,15 @@ export const locBrowseCollections = tool(TOOL_NAME, {
         'Retry this call once, unchanged; a repeat of a slow request can return faster. If it times out again, retry with a more specific query keyword, or retry in a few minutes.',
     },
     {
+      reason: 'incomplete_results',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      retryable: true,
+      thrownBy: 'service',
+      when: 'The Library of Congress returned a partial response with no rows because some search shards timed out.',
+      recovery:
+        'Retry the same call once. If it still fails, add or narrow the query or lower limit. If that also fails, wait a few minutes before retrying.',
+    },
+    {
       reason: 'upstream_unavailable',
       code: JsonRpcErrorCode.ServiceUnavailable,
       thrownBy: 'service',
@@ -143,8 +164,9 @@ export const locBrowseCollections = tool(TOOL_NAME, {
   ],
 
   async handler(input, ctx) {
-    ctx.log.info(TOOL_NAME, { query: input.query, page: input.page });
-    const query = input.query?.trim();
+    const trimmedQuery = input.query?.trim();
+    const query = trimmedQuery ? foldDoubleQuotes(trimmedQuery) : undefined;
+    ctx.log.info(TOOL_NAME, { query, page: input.page });
     const effectiveLimit = pageLimitFor(ctx, TOOL_NAME, input.limit, COLLECTION_PAGE_LIMIT_MAX);
     const svc = getLocApiService();
     let result: Awaited<ReturnType<typeof svc.browseCollections>>;
@@ -211,19 +233,22 @@ export const locBrowseCollections = tool(TOOL_NAME, {
     // so a page beyond the computed count can still carry real collections — discarding them (as
     // an earlier "contradictory pagination" guard did) dropped valid data. The collections corpus
     // is far below LOC's ~100k retrieval ceiling, so no ceiling disclosure applies here. See #33.
+    if (result.partial) addNotice(partialResultsNotice());
+
     return {
       collections: result.items,
       total,
       page,
       pages,
       has_next: hasNext,
+      ...(result.partial && { partial: true as const }),
     };
   },
 
   format: (result) => {
     const lines: string[] = [];
     lines.push(
-      `**Total:** ${result.total} | **Page:** ${result.page} of ${result.pages} | **has_next:** ${result.has_next}`,
+      `**Total:** ${result.total} | **Page:** ${result.page} of ${result.pages} | **has_next:** ${result.has_next}${result.partial ? ' | **Partial:** true' : ''}`,
     );
     // Catalog text goes through inlineText; the slug and URL render as sent.
     for (const col of result.collections) {

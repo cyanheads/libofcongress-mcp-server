@@ -966,3 +966,97 @@ export const NEWSPAPER_ED2_PAGE_2 = {
   fulltext_service:
     'https://tile.loc.gov/text-services/word-coordinates-service?segment=/service/ndnp/scu/batch_scu_garydavis_ver01/data/sn93067777/00237287149/1902012402/0030.xml&format=alto_xml&full_text=1',
 };
+
+/**
+ * Civil Rights History Project transcript `afc2010039text.afc2010039_crhp0057_Dixon_transcript`
+ * page 11 (captured 2026-12-16): `fulltext_service` is `{}` and the TEI `<tei2>` XML sits under
+ * `resource.fulltext` with no `fulltext_file`.
+ */
+export const CRHP_DIXON_PAGE_11 = {
+  item: {
+    title:
+      'Elmer Dixon oral history interview conducted by David P. Cline in Seattle, Washington, 2013 February 28',
+    url: 'https://www.loc.gov/item/2015669156/',
+  },
+  resource: {
+    caption: '1 transcript',
+    fulltext:
+      'https://tile.loc.gov/storage-services/service/afc/afc2010039/afc2010039_crhp0057_Dixon_transcript/afc2010039_crhp0057_Dixon_transcript.xml',
+    segment_count: 46,
+    url: 'https://www.loc.gov/resource/afc2010039text.afc2010039_crhp0057_Dixon_transcript/',
+  },
+  fulltext_service: {},
+};
+
+/** Opening and interior `<pageinfo>` excerpt of `afc2010039_crhp0057_Dixon_transcript.xml` (captured 2026-12-16). */
+export const CRHP_DIXON_TEI_EXCERPT = `<?xml version="1.0" encoding="utf-8"?>
+<!--<DOCTYPE tei2 SYSTEM "/itssgml/sgmlstd/dtds/ammem2/ammem2_xml.dtd"> -->
+<tei2>
+   <teiheader type="text" creator="Manuscript Division, Library of Congress" status="new" date.created="02/01/2006">
+   </teiheader>
+   <text type="manuscript">
+      <pageinfo>
+        <controlpgno entity="Page0001">0001</controlpgno>
+        <printpgno/>
+      </pageinfo>
+      <body>
+         <div>
+<p>Civil Rights History Project</p>
+<p>Smithsonian Institution\u2019s National Museum of African American History &amp; Culture</p>
+<p>Interviewee:   Mr. Elmer Dixon</p>
+      <pageinfo>
+        <controlpgno entity="Page0002">0002</controlpgno>
+        <printpgno/>
+      </pageinfo>
+<p>DC: Okay! So, I wanted to thank you very much, again, for meeting with me today\u2014</p>
+         </div>
+      </body>
+   </text>
+</tei2>`;
+
+/**
+ * Veterans History Project interview `afc2001001.85911.sr0001001` (captured 2026-12-16 under
+ * `at=resource,fulltext_service`): `fulltext_service` is `{}`, `segment_count` and `item` are
+ * absent, and `resource.fulltext_file` points to a `<TEI.2>` transcript.
+ */
+export const VHP_ALEXANDER_RESOURCE = {
+  resource: {
+    audio:
+      'https://tile.loc.gov/storage-services/service/vhp/0859/085911/afc2001001_085911_sr0001001.mp3',
+    caption: 'Interview / Recording',
+    fulltext_file: 'https://tile.loc.gov/storage-services/service/vhp/0859/085911/sr0001.xml',
+    url: 'https://www.loc.gov/resource/afc2001001.85911.sr0001001/',
+  },
+  fulltext_service: {},
+};
+
+/** Opening excerpt of `vhp/0859/085911/sr0001.xml` (captured 2026-12-16): `<TEI.2>` root with `<div1>`, `<div2>`, `<head>`, and `<sp><speaker><p>`. */
+export const VHP_ALEXANDER_TEI_EXCERPT = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE TEI.2
+  PUBLIC "-//TEI//DTD TEI Lite XML ver. 1//EN" "http://lcweb2.loc.gov/natlib/schemas/teixlite.dtd">
+<TEI.2>
+   <teiHeader>
+      <fileDesc>
+         <titleStmt>
+            <title>Interview with Mark Stephen Alexander, Sr., 8/10/2012</title>
+         </titleStmt>
+      </fileDesc>
+   </teiHeader>
+   <text>
+      <body>
+         <div1>
+            <head>Interview with Mark Stephen Alexander, Sr. [8/10/2012]</head>
+            <div2>
+               <sp>
+                  <speaker>Stephen J. McHugh</speaker>
+                  <p>Good morning. Today is August 10th, 2012. My name is Steve McHugh.</p>
+               </sp>
+               <sp>
+                  <speaker>Mark Stephen Alexander, Sr.</speaker>
+                  <p>Mark Stephen Alexander. [address redacted].</p>
+               </sp>
+            </div2>
+         </div1>
+      </body>
+   </text>
+</TEI.2>`;

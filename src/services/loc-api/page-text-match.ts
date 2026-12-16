@@ -2,12 +2,16 @@
  * @fileoverview The `match` scan of `libofcongress_get_newspaper_page`: the passages of a page's
  * text around each occurrence of the caller's terms, and how many occurrences there are.
  *
- * Terms match case-insensitively as literal substrings, with every whitespace run on either side
+ * Terms match case-insensitively as literal substrings, folding BMP typographic quotes and dashes
+ * 1:1 to ASCII on both sides (and NFC-normalizing `match` only, leaving page text un-normalized so
+ * `offsets` stay 1:1 with original UTF-16 code units), with every whitespace run on either side
  * read as one space, so a phrase split across an OCR line break still matches. Matching is
  * `indexOf` over a folded copy of the text — no regex is built from caller text — so the scan is
  * linear in the page length for each term, and a term list is at most 200 characters.
  * @module services/loc-api/page-text-match
  */
+
+import { foldDoubleQuotes, foldTypographicPunctuation } from './loc-text.js';
 
 /** Characters of context kept on each side of an occurrence. */
 export const MATCH_CONTEXT_CHARS = 300;
@@ -52,18 +56,23 @@ function lowerUnit(code: number): string {
   return lower.length === 1 ? lower : char;
 }
 
-/** `text` lower-cased per UTF-16 unit, every whitespace run reduced to one space. One pass. */
+/**
+ * `text` with BMP typographic quotes/dashes folded 1:1 and each UTF-16 unit lower-cased (when its
+ * lower case is one unit), every whitespace run reduced to one space. Because every non-whitespace
+ * replacement stays 1:1 in UTF-16 units, `offsets` indexes the original `text` directly.
+ */
 function fold(text: string): FoldedText {
+  const source = foldTypographicPunctuation(text);
   const units: string[] = [];
-  const offsets = new Int32Array(text.length);
+  const offsets = new Int32Array(source.length);
   let i = 0;
-  while (i < text.length) {
+  while (i < source.length) {
     offsets[units.length] = i;
-    if (isWhitespace(text.charCodeAt(i))) {
+    if (isWhitespace(source.charCodeAt(i))) {
       units.push(' ');
-      while (i < text.length && isWhitespace(text.charCodeAt(i))) i++;
+      while (i < source.length && isWhitespace(source.charCodeAt(i))) i++;
     } else {
-      units.push(lowerUnit(text.charCodeAt(i)));
+      units.push(lowerUnit(source.charCodeAt(i)));
       i++;
     }
   }
@@ -71,27 +80,29 @@ function fold(text: string): FoldedText {
 }
 
 /**
- * The distinct folded terms of `match`: each double-quoted span is one phrase (an unclosed quote
- * runs to the end), every other whitespace-separated word one term. Empty terms are dropped.
+ * The distinct folded terms of `match`: NFC-normalized first, with ASCII `"` and all 7 BMP
+ * typographic double quotes delimiting phrases (an unclosed quote runs to the end), and every
+ * other whitespace-separated word one term. Empty terms are dropped.
  */
 export function matchTerms(match: string): string[] {
+  const source = foldDoubleQuotes(match.normalize('NFC'));
   const terms = new Set<string>();
   let i = 0;
-  while (i < match.length) {
-    if (isWhitespace(match.charCodeAt(i))) {
+  while (i < source.length) {
+    if (isWhitespace(source.charCodeAt(i))) {
       i++;
       continue;
     }
     let end: number;
     let raw: string;
-    if (match[i] === '"') {
-      const close = match.indexOf('"', i + 1);
-      end = close === -1 ? match.length : close + 1;
-      raw = match.slice(i + 1, close === -1 ? match.length : close);
+    if (source[i] === '"') {
+      const close = source.indexOf('"', i + 1);
+      end = close === -1 ? source.length : close + 1;
+      raw = source.slice(i + 1, close === -1 ? source.length : close);
     } else {
       end = i;
-      while (end < match.length && !isWhitespace(match.charCodeAt(end))) end++;
-      raw = match.slice(i, end);
+      while (end < source.length && !isWhitespace(source.charCodeAt(end))) end++;
+      raw = source.slice(i, end);
     }
     const term = fold(raw).folded.trim();
     if (term) terms.add(term);

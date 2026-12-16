@@ -184,7 +184,7 @@ describe('request_timed_out — the upstream does not answer within the 50 s bud
       expect(text).toContain(`Recovery: ${hint}`);
       expect(text).toContain('reason request_timed_out');
       expect(`${text} ${JSON.stringify(error)}`).not.toMatch(/loc\.gov|https?:/);
-      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(definition === locSearchSubjects ? 2 : 1);
       // A www.loc.gov timeout is worth one unchanged retry, so it is marked retryable on both
       // surfaces; the id.loc.gov subject service keeps its unmarked entry.
       const retryable = definition !== locSearchSubjects;
@@ -484,7 +484,14 @@ describe('upstream_unavailable — the upstream cannot be reached or answers wit
       expect(text).toContain(`Recovery: ${hint}`);
       expect(text).toContain('reason upstream_unavailable');
       expect(`${text} ${JSON.stringify(error)}`).not.toMatch(TRANSPORT_LEAK);
-      expect(fetchSpy).toHaveBeenCalledTimes(item503 ? 2 : outage.sends);
+      if (definition === locSearchSubjects && outage.sends > 1) {
+        expect(fetchSpy.mock.calls.length).toBeGreaterThanOrEqual(outage.sends + 1);
+        expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(outage.sends * 2);
+      } else {
+        expect(fetchSpy).toHaveBeenCalledTimes(
+          item503 ? 2 : definition === locSearchSubjects ? outage.sends * 2 : outage.sends,
+        );
+      }
     },
   );
 
@@ -769,6 +776,57 @@ describe('upstream_unavailable with retryAfter — www.loc.gov answers with a ch
 
     expect(result.isError).toBeFalsy();
     expect(structured(result)).toMatchObject({ subjects: [{ label: 'Influenza' }] });
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
+});
+
+describe('incomplete_results — LOC returned a partial response with no rows (#112)', () => {
+  beforeEach(async () => {
+    initLocApiService(config, await createInMemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const searchTools = [
+    { definition: locSearchItems, input: { query: 'gettysburg' } },
+    { definition: locSearchNewspapers, input: { query: 'influenza' } },
+    { definition: locBrowseCollections, input: {} },
+  ] as const;
+
+  it.each(searchTools.flatMap((entry) => [1, 2].map((page) => ({ ...entry, page }))))(
+    '$definition.name page $page fails partial empty 200 as incomplete_results on both surfaces after one request',
+    async ({ definition, input, page }) => {
+      const fetchSpy = vi.fn(async (url: string | URL) => {
+        if (new URL(String(url)).hostname !== 'www.loc.gov') {
+          throw new Error(`unmocked fetch: ${String(url)}`);
+        }
+        return new Response(
+          JSON.stringify({
+            'options.is_partial': true,
+            results: [],
+            pagination: { of: 0, pages: 0, perpage: 25, total: 1 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const result = await runToolContract(definition, { ...input, page } as never);
+
+      const error = wireError(result);
+      const hint = contractRecovery(definition, 'incomplete_results');
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'incomplete_results', retryable: true, recovery: { hint } },
+      });
+      const text = contentText(result);
+      expect(text).toContain(`Recovery: ${hint}`);
+      expect(text).toContain('reason incomplete_results · retryable');
+      expect(`${text} ${JSON.stringify(error)}`).not.toMatch(/loc\.gov|https?:/);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    },
+  );
 });

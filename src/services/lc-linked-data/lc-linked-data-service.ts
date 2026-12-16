@@ -14,7 +14,12 @@ import {
   retryWithinBudget,
   UPSTREAM_UNAVAILABLE,
 } from '@/services/http.js';
-import type { LcSubjectHeading } from './types.js';
+import {
+  foldSingleQuotes,
+  foldTypographicPunctuation,
+  normalizeExclusionDashes,
+} from '@/services/loc-api/loc-text.js';
+import type { LcExactSubjectMatch, LcSubjectHeading } from './types.js';
 
 /** The subject-scoped suggest endpoint: every hit is an `/authorities/subjects/` record. */
 const SUGGEST2_URL = 'https://id.loc.gov/authorities/subjects/suggest2/';
@@ -28,6 +33,9 @@ const UPSTREAM = 'The Library of Congress subject heading service';
  */
 const MIN_SUGGEST_COUNT = 50;
 
+/** Top left-anchored hits inspected at `offset === 0` for exact authorized/variant-label matches. */
+const EXACT_MATCH_COUNT = 10;
+
 /** One hit of a suggest2 page. Only the fields this service reads are typed. */
 interface Suggest2Hit {
   /**
@@ -36,6 +44,8 @@ interface Suggest2Hit {
    */
   aLabel?: string;
   uri?: string;
+  /** Matched variant label (or `""` when unused; can also be populated on authorized-label hits). */
+  vLabel?: string;
 }
 
 /**
@@ -49,12 +59,43 @@ interface Suggest2Page {
 
 /** Outcome of a subject-heading search. */
 export interface SubjectSuggestResult {
+  /** Exact authorized-label then variant-label matches from the top left-anchored hits (`offset === 0`). */
+  exactMatches?: LcExactSubjectMatch[];
+  /** Set when the parallel exact-match lookup failed while the keyword search still answered. */
+  exactMatchesUnavailable?: true;
   /** Upstream total of matching subject entries, including preceding pages. */
   matchCount: number;
   /** Position of the next page in the consistently ordered upstream entries. */
   nextOffset?: number;
   /** LCSH subject headings in the requested window of the consistently ordered entries. */
   subjects: LcSubjectHeading[];
+}
+
+type ExactOutcome = { ok: true; page: Suggest2Page } | { ok: false; error: unknown };
+
+/**
+ * Extracts exact authorized-label matches first, then exact non-empty `vLabel` matches, each in
+ * LOC's order, deduplicated to one entry per `uri` (`aLabel` wins without `matched_variant`).
+ */
+function extractExactMatches(hits: Suggest2Hit[], wanted: string): LcExactSubjectMatch[] {
+  const seen = new Set<string>();
+  const matches: LcExactSubjectMatch[] = [];
+  for (const hit of hits) {
+    if (!hit.aLabel || !hit.uri || seen.has(hit.uri)) continue;
+    if (foldTypographicPunctuation(hit.aLabel).toLowerCase() === wanted) {
+      seen.add(hit.uri);
+      matches.push({ label: hit.aLabel, uri: hit.uri });
+    }
+  }
+  for (const hit of hits) {
+    if (!hit.aLabel || !hit.uri || typeof hit.vLabel !== 'string' || !hit.vLabel) continue;
+    if (seen.has(hit.uri)) continue;
+    if (foldTypographicPunctuation(hit.vLabel).toLowerCase() === wanted) {
+      seen.add(hit.uri);
+      matches.push({ label: hit.aLabel, uri: hit.uri, matched_variant: hit.vLabel });
+    }
+  }
+  return matches;
 }
 
 export class LcLinkedDataService {
@@ -69,8 +110,11 @@ export class LcLinkedDataService {
    * Search LCSH subject headings. A keyword search ranks base headings such as
    * `World War, 1939-1945` at or near the top; a partial word (`aerial photog`) matches nothing by
    * keyword, so a zero-hit keyword search is retried once left-anchored. Both requests share the
-   * call's one time budget. An exact label in the initial {@link MIN_SUGGEST_COUNT} entries is
-   * promoted before taking any requested slice; offset is zero-based across that fixed ordering.
+   * call's one time budget. Typographic dashes directly before a word at the start of `query` or
+   * after whitespace normalize to ASCII `-` before sending; an exact label in the initial
+   * {@link MIN_SUGGEST_COUNT} entries (compared with BMP typographic quotes and dashes folded on
+   * both sides) is promoted before taking any requested slice; offset is zero-based across that
+   * fixed ordering.
    */
   async searchSubjects(
     query: string,
@@ -78,6 +122,9 @@ export class LcLinkedDataService {
     ctx: Context,
     offset = 0,
   ): Promise<SubjectSuggestResult> {
+    const normalizedQuery = normalizeExclusionDashes(query);
+    const trimmed = normalizedQuery.trim();
+    const wanted = foldTypographicPunctuation(trimmed).toLowerCase();
     const deadlineAt = Date.now() + LOC_CALL_BUDGET_MS;
     /**
      * Reordering the fixed initial window never changes its membership. Later raw offsets can
@@ -86,19 +133,83 @@ export class LcLinkedDataService {
     const start = offset < MIN_SUGGEST_COUNT ? 0 : offset;
     const count = start === 0 ? Math.min(250, Math.max(MIN_SUGGEST_COUNT, offset + limit)) : limit;
     let searchtype: 'keyword' | undefined = 'keyword';
-    let page = await this.suggest({ q: query, searchtype, count, offset: start }, ctx, deadlineAt);
-    if (page.count === 0) {
-      // Omitting `searchtype` selects the endpoint's left-anchored search.
-      searchtype = undefined;
-      page = await this.suggest({ q: query, count, offset: start }, ctx, deadlineAt);
+
+    // At offset 0 (except wildcard and leading exclusion), inspect the top 10 left-anchored hits
+    // in parallel so exact authorized and variant labels surface even when ranked past 50.
+    // Typographic single quotes fold to `'` on this lookup's `q` only, because id.loc.gov
+    // left-anchored search misranks variant matches on curly apostrophes.
+    const shouldLookupExact =
+      offset === 0 && trimmed !== '' && trimmed !== '*' && !trimmed.startsWith('-');
+    const exactQuery = shouldLookupExact ? foldSingleQuotes(normalizedQuery) : normalizedQuery;
+    const exactQueryChanged = exactQuery !== normalizedQuery;
+    let exactController: AbortController | undefined;
+    let exactOutcome: Promise<ExactOutcome> | undefined;
+
+    const keywordPromise = this.suggest(
+      { q: normalizedQuery, searchtype, count, offset: start },
+      ctx,
+      deadlineAt,
+    );
+
+    if (shouldLookupExact) {
+      exactController = new AbortController();
+      exactOutcome = this.suggest(
+        { q: exactQuery, count: EXACT_MATCH_COUNT, offset: 0 },
+        ctx,
+        deadlineAt,
+        AbortSignal.any([ctx.signal, exactController.signal]),
+      ).then(
+        (exactPage): ExactOutcome => ({ ok: true, page: exactPage }),
+        (error: unknown): ExactOutcome => ({ ok: false, error }),
+      );
     }
+
+    let page: Suggest2Page;
+    try {
+      page = await keywordPromise;
+    } catch (error) {
+      exactController?.abort(error);
+      throw error;
+    }
+
+    let settledExact: ExactOutcome | undefined;
+    let exactMatches: LcExactSubjectMatch[] | undefined;
+    if (exactOutcome) {
+      settledExact = await exactOutcome;
+      if (ctx.signal.aborted) {
+        throw (
+          ctx.signal.reason ??
+          (settledExact.ok ? new DOMException('Request aborted', 'AbortError') : settledExact.error)
+        );
+      }
+      if (settledExact.ok) {
+        const found = extractExactMatches(settledExact.page.hits, wanted);
+        if (found.length > 0) exactMatches = found;
+      }
+    }
+
+    if (page.count === 0) {
+      // Omitting `searchtype` selects the endpoint's left-anchored search. Reuse the parallel
+      // lookup when its query matched unchanged and it already covers the full result (<= 10) or
+      // failed (avoiding a duplicate failing request).
+      searchtype = undefined;
+      if (settledExact && !exactQueryChanged && !settledExact.ok) throw settledExact.error;
+      page =
+        settledExact?.ok && !exactQueryChanged && settledExact.page.count <= EXACT_MATCH_COUNT
+          ? settledExact.page
+          : await this.suggest({ q: normalizedQuery, count, offset: start }, ctx, deadlineAt);
+    }
+    const exactMatchesUnavailable = settledExact !== undefined && !settledExact.ok;
 
     const hits = [...page.hits];
     if (start === 0) {
-      const wanted = query.trim().toLowerCase();
       const exact = hits
         .slice(0, MIN_SUGGEST_COUNT)
-        .findIndex((hit) => hit.aLabel?.toLowerCase() === wanted);
+        .findIndex(
+          (hit) =>
+            hit.aLabel !== undefined &&
+            foldTypographicPunctuation(hit.aLabel).toLowerCase() === wanted,
+        );
       if (exact > 0) hits.unshift(...hits.splice(exact, 1));
     }
     const end = Math.min(offset + limit, page.count);
@@ -108,7 +219,7 @@ export class LcLinkedDataService {
      */
     if (end > start + count) {
       const suffix = await this.suggest(
-        { q: query, searchtype, count: end - start - count, offset: start + count },
+        { q: normalizedQuery, searchtype, count: end - start - count, offset: start + count },
         ctx,
         deadlineAt,
       );
@@ -125,6 +236,8 @@ export class LcLinkedDataService {
       subjects,
       matchCount: page.count,
       ...(entries.length > 0 && nextOffset < page.count && { nextOffset }),
+      ...(exactMatches !== undefined && { exactMatches }),
+      ...(exactMatchesUnavailable && { exactMatchesUnavailable: true as const }),
     };
   }
 
@@ -132,6 +245,7 @@ export class LcLinkedDataService {
     params: { q: string; searchtype?: 'keyword' | undefined; count: number; offset: number },
     ctx: Context,
     deadlineAt: number,
+    signal?: AbortSignal,
   ): Promise<Suggest2Page> {
     const qs = new URLSearchParams({
       q: params.q,
@@ -173,7 +287,13 @@ export class LcLinkedDataService {
         }
         return JSON.parse(text) as unknown;
       },
-      { ctx, operation: 'lc-linked-data-suggest', deadlineAt, upstream: UPSTREAM },
+      {
+        ctx,
+        operation: 'lc-linked-data-suggest',
+        deadlineAt,
+        upstream: UPSTREAM,
+        ...(signal !== undefined && { signal }),
+      },
     );
 
     if (!isSuggest2Page(data)) {

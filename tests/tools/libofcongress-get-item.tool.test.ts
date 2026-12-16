@@ -30,8 +30,11 @@ import {
   MANUSCRIPT_ITEM_MAL4356500,
   MANUSCRIPT_ITEM_MM77093930,
   MAP_ITEM_98688514,
+  MAP_ITEM_SANBORN09294_003,
   NEWSPAPER_ISSUE_SN83030214_1912_04_16,
+  ORAL_HISTORY_ITEM_2015669156,
   PHOTO_ITEM_2017760320,
+  PHOTO_ITEM_2017762891,
   SCORE_ITEM_AFCREED000001,
   SLEEVE_ITEM_LOMAXBIB000840,
   VIDEO_ITEM_NCR002372,
@@ -347,6 +350,8 @@ describe('locGetItem', () => {
       languages: [],
       locations: [],
       former_ids: [],
+      reproduction_numbers: [],
+      collections: [],
       original_formats: [],
       online_formats: [],
       resources: [{ url: 'https://www.loc.gov/resource/ppmsc.02404/', page_count: 1 }],
@@ -858,6 +863,29 @@ describe('locGetItem', () => {
       expect(result.matchNotices?.join(' ')).toContain('Skipped book');
       expect(result.matchNotices?.join(' ')).toContain('Retry with match_offset 30');
     });
+    it('appends transcription guidance when the scan loop skips a volume after deadlineAt (#113)', async () => {
+      const result = await matchItemText({
+        volumes: [
+          {
+            url: 'https://www.loc.gov/resource/oral.2/',
+            count: 2,
+            source: 'https://tile.loc.gov/oral.json',
+            pageUrl: (seq) => `https://www.loc.gov/resource/oral.2/?sp=${seq}`,
+            hasTranscription: true,
+          },
+        ],
+        pageTotal: 2,
+        match: 'hit',
+        offset: 0,
+        signal: new AbortController().signal,
+        deadlineAt: 0,
+        read: async () => ({ body: JSON.stringify({ 1: { fulltext: 'hit' } }) }),
+      });
+      const notice = result.matchNotices?.join(' ') ?? '';
+      expect(notice).toContain('the call ran out of time.');
+      expect(notice).toContain('libofcongress_get_newspaper_page');
+      expect(notice).toContain('https://www.loc.gov/resource/oral.2/?sp=1');
+    });
     it.each([undefined, '   '])('does no extra work for match %j', async (match) => {
       const spy = serveByHost({ 'www.loc.gov': item });
       const result = await runToolContract(locGetItem, { ...input, match });
@@ -868,25 +896,31 @@ describe('locGetItem', () => {
       expect(JSON.stringify(result)).not.toContain('.text.json');
     });
 
-    it.each(['"" war', '"civil war'])('searches the nonempty term in %j', async (match) => {
-      serveByHost({ 'www.loc.gov': item, 'tile.loc.gov': pages });
-      const result = await runToolContract(locGetItem, { ...input, match });
-      expect(structured(result)).toMatchObject({ match_count: 22, match_page_total: 11 });
-      expect(renderedContentText(result)).toContain('22 occurrences on 11 pages');
-    });
+    it.each(['"" war', '"civil war', '\u201ccivil war'])(
+      'searches the nonempty term in %j',
+      async (match) => {
+        serveByHost({ 'www.loc.gov': item, 'tile.loc.gov': pages });
+        const result = await runToolContract(locGetItem, { ...input, match });
+        expect(structured(result)).toMatchObject({ match_count: 22, match_page_total: 11 });
+        expect(renderedContentText(result)).toContain('22 occurrences on 11 pages');
+      },
+    );
 
-    it.each(['""', '" \t "', '"'])('rejects a termless match %j before fetching', async (match) => {
-      const spy = serveByHost({ 'www.loc.gov': item, 'tile.loc.gov': pages });
-      const result = await runToolContract(locGetItem, { ...input, match });
-      expect(spy).not.toHaveBeenCalled();
-      const hint = 'Supply words or a nonempty double-quoted phrase, or omit match.';
-      expect(wireError(result)).toMatchObject({
-        code: JsonRpcErrorCode.ValidationError,
-        data: { reason: 'invalid_match', retryable: false, recovery: { hint } },
-      });
-      expect(contentText(result)).toContain('reason invalid_match');
-      expect(renderedContentText(result)).toContain(hint);
-    });
+    it.each(['""', '" \t "', '"', '\u201c\u201d', '\u201c   \u201d', '\u00ab\u00bb', '\u201c'])(
+      'rejects a termless match %j before fetching',
+      async (match) => {
+        const spy = serveByHost({ 'www.loc.gov': item, 'tile.loc.gov': pages });
+        const result = await runToolContract(locGetItem, { ...input, match });
+        expect(spy).not.toHaveBeenCalled();
+        const hint = 'Supply words or a nonempty double-quoted phrase, or omit match.';
+        expect(wireError(result)).toMatchObject({
+          code: JsonRpcErrorCode.ValidationError,
+          data: { reason: 'invalid_match', retryable: false, recovery: { hint } },
+        });
+        expect(contentText(result)).toContain('reason invalid_match');
+        expect(renderedContentText(result)).toContain(hint);
+      },
+    );
 
     it('searches all pages independently of the listed files and renders the passages literally', async () => {
       serveByHost({ 'www.loc.gov': item, 'tile.loc.gov': pages });
@@ -922,6 +956,22 @@ describe('locGetItem', () => {
       expect(text).toContain('https://www.loc.gov/resource/book/?sp=11');
       expect(text).toContain('2 occurrences');
       expect(JSON.stringify(result)).not.toContain('.text.json');
+    });
+
+    it('matches typographic quotes, dashes, and NFD match text while keeping verbatim passages (#114)', async () => {
+      const bookItem = { item: { title: 'Book' }, resources: [volume('book', 1)] };
+      const verbatim = 'The caf\u00e9\u2019s 1861\u20131865 \u201ccivil war\u201d chronicle.';
+      serveByHost({ 'www.loc.gov': bookItem, 'tile.loc.gov': { 1: { fulltext: verbatim } } });
+      const result = await runToolContract(locGetItem, {
+        ...input,
+        match: "\u201ccivil war\u201d cafe\u0301's 1861-1865",
+      });
+      const sc = structured(result);
+      expect(sc).toMatchObject({ match_count: 3, match_page_total: 1 });
+      expect((sc.text_matches as Array<{ passages: string[] }>)[0]!.passages).toEqual([verbatim]);
+      expect(String(locGetItem.input.shape.match.description)).toMatch(
+        /typographic double quotes/i,
+      );
     });
 
     it.each([9, 10, 11, 12])('continues by matched page at offset %i', async (offset) => {
@@ -1319,7 +1369,7 @@ describe('locGetItem', () => {
           name: 'a film with an https image and download_restricted: false',
           id: '00694298',
           body: FILM_ITEM_00694298,
-          line: '- https://www.loc.gov/resource/ntscrm.00179292/ — 1 page(s); image: https://tile.loc.gov/storage-services/service/mbrs/ntscrm/00179292/00179292.gif; video: https://tile.loc.gov/storage-services/service/mbrs/ntscrm/00179292/00179292.mp4; download restricted: no',
+          line: '- https://www.loc.gov/resource/ntscrm.00179292/ — 1 page(s); caption: Digital viewing copy; image: https://tile.loc.gov/storage-services/service/mbrs/ntscrm/00179292/00179292.gif; video: https://tile.loc.gov/storage-services/service/mbrs/ntscrm/00179292/00179292.mp4; download restricted: no',
         },
       ])('renders $name on both surfaces', async ({ id, body, line }) => {
         serveItem(body);
@@ -1370,6 +1420,95 @@ describe('locGetItem', () => {
         expect(locGetItem.description).toMatch(/has_text.*has_transcription/);
       });
     });
+
+    describe('oral-history transcript match notice (#113) and caption/reproduction_numbers/collections (#118)', () => {
+      it('reports has_transcription, skip-notice ?sp=1 guidance, caption, and collections on 2015669156', async () => {
+        const spy = serveByHost({ 'www.loc.gov': ORAL_HISTORY_ITEM_2015669156 });
+        const result = await runToolContract(locGetItem, {
+          item_id: '2015669156',
+          match: 'panther',
+        });
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(result.isError).toBeFalsy();
+        const sc = structured(result);
+        const resources = sc.resources as Array<Record<string, unknown>>;
+        expect(resources[0]).not.toHaveProperty('has_transcription');
+        expect(resources[1]).toMatchObject({ caption: '1 transcript', has_transcription: true });
+        expect(sc.collections).toEqual([
+          { slug: 'civil-rights-history-project', title: 'civil rights history project' },
+        ]);
+        expect(sc.reproduction_numbers).toEqual([]);
+        const notice = String(sc.notice ?? '');
+        expect(notice).toContain('libofcongress_get_newspaper_page');
+        expect(notice).toContain(
+          'https://www.loc.gov/resource/afc2010039text.afc2010039_crhp0057_Dixon_transcript/?sp=1',
+        );
+        expect(renderedContentText(result)).toContain(notice);
+      });
+
+      it('renders captions, reproduction_numbers, and collections on both surfaces for 2017762891 and escapes inline markdown', async () => {
+        serveItem(PHOTO_ITEM_2017762891);
+        const result = await runToolContract(locGetItem, { item_id: '2017762891' });
+        expect(result.isError).toBeFalsy();
+        const sc = structured(result);
+        expect(sc.reproduction_numbers).toHaveLength(5);
+        expect(sc.collections).toEqual([
+          {
+            slug: 'fsa-owi-black-and-white-negatives',
+            title:
+              'farm security administration/office of war information black-and-white negatives',
+          },
+        ]);
+        const text = contentText(result);
+        for (const r of PHOTO_ITEM_2017762891.resources) {
+          expect(text).toContain(`caption: ${r.caption}`);
+        }
+        expect(text).toContain('**Reproduction numbers:**');
+        for (const num of PHOTO_ITEM_2017762891.item.reproduction_number.split('\n')) {
+          expect(text).toContain(`- ${num}`);
+        }
+        expect(text).toContain('**Collections:**');
+        expect(text).toContain(
+          '- farm security administration/office of war information black-and-white negatives (fsa-owi-black-and-white-negatives)',
+        );
+      });
+
+      it('omits caption, Reproduction numbers, and Collections lines when empty', async () => {
+        serveItem(MAP_ITEM_SANBORN09294_003);
+        const result = await runToolContract(locGetItem, { item_id: 'sanborn09294_003' });
+        const sc = structured(result);
+        expect(sc.reproduction_numbers).toEqual([]);
+        expect((sc.resources as Array<Record<string, unknown>>)[0]).not.toHaveProperty('caption');
+        const text = contentText(result);
+        expect(text).not.toContain('**Reproduction numbers:**');
+        expect(text).not.toContain('caption:');
+        expect(text).toContain('- sanborn maps (sanborn-maps)');
+
+        serveItem({ item: { title: 'Bare' }, resources: [], related_items: [] });
+        const bare = await runToolContract(locGetItem, { item_id: 'bare' });
+        expect(structured(bare)).toMatchObject({ reproduction_numbers: [], collections: [] });
+        expect(contentText(bare)).not.toContain('**Collections:**');
+      });
+
+      it('escapes Markdown punctuation in caption, reproduction_numbers, and collection title', async () => {
+        serveItem({
+          item: {
+            title: 'Escaped',
+            reproduction_number: 'LC-1 [item] *note*',
+            partof: [
+              { url: 'https://www.loc.gov/collections/esc-col/', title: 'Prints [b&w] *1936*' },
+            ],
+          },
+          resources: [{ url: 'https://www.loc.gov/resource/esc.1/', caption: 'Plate [1] *orig*' }],
+          related_items: [],
+        });
+        const result = await runToolContract(locGetItem, { item_id: 'esc' });
+        const text = contentText(result);
+        expect(text).toContain('caption: Plate \\[1\\] \\*orig\\*');
+        expect(text).toContain('- LC-1 \\[item\\] \\*note\\*');
+        expect(text).toContain('- Prints \\[b&w\\] \\*1936\\* (esc-col)');
+      });
+    });
     it('lists the diary page 3 url with has_text for the page reader', async () => {
       serveItem(MANUSCRIPT_ITEM_MM77093930);
 
@@ -1401,6 +1540,8 @@ describe('locGetItem', () => {
       languages: [],
       locations: [],
       former_ids: [],
+      reproduction_numbers: [],
+      collections: [],
       original_formats: [],
       online_formats: [],
       resources: [],
@@ -1434,6 +1575,8 @@ describe('locGetItem', () => {
       locations: ['united states'],
       call_number: 'Unprocessed in PR 13 CN 2001:055-4 [item] [P&P]',
       former_ids: ['http://www.loc.gov/item/13903333'],
+      reproduction_numbers: [],
+      collections: [],
       original_formats: ['photo, print, drawing'],
       online_formats: ['image'],
       access_restricted: true,
@@ -1466,6 +1609,8 @@ describe('locGetItem', () => {
       languages: [],
       locations: [],
       former_ids: [],
+      reproduction_numbers: [],
+      collections: [],
       original_formats: [],
       online_formats: [],
       access_restricted: false,
@@ -1502,6 +1647,8 @@ describe('locGetItem', () => {
       languages: [],
       locations: [],
       former_ids: [],
+      reproduction_numbers: [],
+      collections: [],
       original_formats: [],
       online_formats: [],
       resources: [],
@@ -1535,6 +1682,8 @@ describe('locGetItem', () => {
       languages: [],
       locations: [],
       former_ids: [],
+      reproduction_numbers: [],
+      collections: [],
       original_formats: [],
       online_formats: [],
       resources,
@@ -1565,6 +1714,8 @@ describe('locGetItem', () => {
       languages: [],
       locations: [],
       former_ids: [],
+      reproduction_numbers: [],
+      collections: [],
       original_formats: [],
       online_formats: [],
       resources: [
@@ -1619,6 +1770,8 @@ describe('locGetItem', () => {
       languages: [],
       locations: [],
       former_ids: [],
+      reproduction_numbers: [],
+      collections: [],
       original_formats: [],
       online_formats: [],
       resources: [{ url: 'https://www.loc.gov/resource/mgw1b.721/', page_count: 342 }],

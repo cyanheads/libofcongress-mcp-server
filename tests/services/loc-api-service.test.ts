@@ -30,26 +30,36 @@ import {
   BOOK_ITEM_2024769398,
   COBB_PHOTO_SEARCH,
   CODED_DATE_SEARCH,
+  COSMOS_000107_SEARCH,
   FILM_ITEM_00694298,
   IDENTITY_SHAPES_SEARCH,
   LINCOLN_GETTYSBURG_1863_SEARCH,
   MANUSCRIPT_ITEM_MAL4356500,
   MANUSCRIPT_ITEM_MM77093930,
+  MAP_ITEM_SANBORN09294_003,
   NEWSPAPER_ISSUE_SN83030214_1912_04_16,
+  ORAL_HISTORY_ITEM_2015669156,
+  PHOTO_ITEM_2017762891,
+  SANBORN_09294_SEARCH,
   SCORE_ITEM_AFCREED000001,
   SLEEVE_ITEM_LOMAXBIB000840,
   VIDEO_ITEM_NCR002372,
 } from '../fixtures/loc-items.js';
 import {
+  FLU_1918_10_18_PARTIAL_EMPTY,
+  INFLUENZA_1918_AFRICAN_AMERICAN_PARTIAL,
   LUSITANIA_1915_FACETS,
   LUSITANIA_1915_GERMAN,
   LUSITANIA_1915_KLINGON_EMPTY,
+  TITANIC_1912_04_16_PARTIAL_FACETS,
 } from '../fixtures/loc-newspaper-search.js';
 import {
   BELL_CARD_PAGE_2,
   BELL_CARD_TEI,
   BOOK_BLANK_PAGE_3,
   BOOK_BLANK_PAGE_3_TEXT,
+  CRHP_DIXON_PAGE_11,
+  CRHP_DIXON_TEI_EXCERPT,
   GETTYSBURG_NICOLAY_PAGE_1,
   GETTYSBURG_NICOLAY_TEI,
   MANUSCRIPT_IMAGE_ONLY_PAGE_2,
@@ -57,6 +67,8 @@ import {
   MANUSCRIPT_PAGE_3_TEXT,
   NEWSPAPER_ED2_PAGE_2,
   NEWSPAPER_PAGE_1,
+  VHP_ALEXANDER_RESOURCE,
+  VHP_ALEXANDER_TEI_EXCERPT,
 } from '../fixtures/loc-pages.js';
 import {
   LANGE_PHOTOS_1936_SEARCH,
@@ -281,7 +293,7 @@ describe('LocApiService.search', () => {
       `subject:music|location:new york|original-format:${facet}`,
     );
     expect(url.searchParams.get('dates')).toBe('1863/1863');
-    expect(url.searchParams.get('at')).toBe('results,pagination,facets');
+    expect(url.searchParams.get('at')).toBe('results,pagination,facets,options.is_partial');
     expect(url.searchParams.get('sp')).toBe('2');
   });
 
@@ -603,6 +615,7 @@ describe('LocApiService.search', () => {
           hasNext: false,
           ceilingReached: true,
         },
+        partial: false,
       });
       expect(fetchSpy).toHaveBeenCalledTimes(2);
     },
@@ -1054,6 +1067,218 @@ describe('LocApiService.search', () => {
     expect(JSON.stringify(data)).not.toContain('secret');
     expect((err as Error).message).not.toContain('www.loc.gov');
   });
+
+  describe('search row page_total (#119)', () => {
+    const searchRow = async (row: Record<string, unknown>) => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': { results: [row], pagination: { of: 1, perpage: 25, total: 1 } },
+      });
+      const result = await getLocApiService().search({ query: 'map' }, createMockContext());
+      return { item: result.items[0]!, fetchSpy };
+    };
+
+    const itemBase = {
+      id: 'https://www.loc.gov/item/2009632251/',
+      url: 'https://www.loc.gov/item/2009632251/',
+      title: 'Item',
+    };
+
+    it('reads Sanborn sheet totals from captured search rows without changing at= or adding requests', async () => {
+      const fetchSpy = serveByHost({ 'www.loc.gov': SANBORN_09294_SEARCH });
+      const result = await getLocApiService().search(
+        { query: 'sanborn09294' },
+        createMockContext(),
+      );
+
+      expect(result.items.map(({ id, page_total }) => [id, page_total])).toEqual([
+        ['sanborn09294_001', 1],
+        ['sanborn09294_002', 1],
+        ['sanborn09294_003', 6],
+        ['sanborn09294_004', 7],
+        ['sanborn09294_005', 10],
+      ]);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('at')).toBe(
+        'results,pagination,options.is_partial',
+      );
+    });
+
+    it('excludes url-less resources on cosmos000107, matching itemPages()', async () => {
+      const fetchSpy = serveByHost({ 'www.loc.gov': COSMOS_000107_SEARCH });
+      const result = await getLocApiService().search(
+        { query: 'cosmos000107' },
+        createMockContext(),
+      );
+
+      expect(result.items[0]!.page_total).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      [
+        'sums multiple url-bearing resources',
+        {
+          ...itemBase,
+          resources: [
+            { url: 'https://www.loc.gov/resource/a/', files: 4 },
+            { url: 'https://www.loc.gov/resource/b/', files: 9 },
+          ],
+        },
+        13,
+      ],
+      [
+        'includes lccn.loc.gov permalink rows (is_item: true)',
+        {
+          id: 'http://lccn.loc.gov/2005567251',
+          url: 'https://lccn.loc.gov/2005567251',
+          title: 'Book',
+          resources: [{ url: 'https://www.loc.gov/resource/b/', files: 42 }],
+        },
+        42,
+      ],
+      [
+        'accepts protocol-relative and root-relative resource URLs',
+        {
+          ...itemBase,
+          resources: [
+            { url: '//www.loc.gov/resource/a/', files: 2 },
+            { url: '/resource/b/', files: 3 },
+          ],
+        },
+        5,
+      ],
+      [
+        'ignores url-less entry with invalid files and non-object entries',
+        {
+          ...itemBase,
+          resources: [
+            null,
+            'bad',
+            [],
+            { files: 'not-a-number' },
+            { url: '', files: 99 },
+            { url: 'https://www.loc.gov/resource/a/', files: 3 },
+          ],
+        },
+        3,
+      ],
+      [
+        'preserves 0 when every url-bearing resource has files: 0',
+        {
+          ...itemBase,
+          resources: [
+            { url: 'https://www.loc.gov/resource/a/', files: 0 },
+            { url: 'https://www.loc.gov/resource/b/', files: 0 },
+          ],
+        },
+        0,
+      ],
+      [
+        'keeps MAX_SAFE_INTEGER + 0',
+        {
+          ...itemBase,
+          resources: [
+            { url: 'https://www.loc.gov/resource/a/', files: Number.MAX_SAFE_INTEGER },
+            { url: 'https://www.loc.gov/resource/b/', files: 0 },
+          ],
+        },
+        Number.MAX_SAFE_INTEGER,
+      ],
+    ])('%s', async (_label, row, expected) => {
+      const { item } = await searchRow(row);
+      expect(item.page_total).toBe(expected);
+    });
+
+    it.each([
+      [
+        'newspaper page row (is_item: false)',
+        {
+          id: 'https://www.loc.gov/resource/sn83030214/1912-04-16/ed-1/?sp=1',
+          url: 'https://www.loc.gov/resource/sn83030214/1912-04-16/ed-1/?sp=1',
+          title: 'Page',
+          resources: [
+            { files: 1, url: 'https://www.loc.gov/resource/sn83030214/1912-04-16/ed-1/' },
+          ],
+        },
+      ],
+      [
+        'collection row (is_item: false)',
+        {
+          id: 'https://www.loc.gov/collections/sanborn-maps/',
+          url: 'https://www.loc.gov/collections/sanborn-maps/',
+          title: 'Sanborn Maps',
+          resources: [{ files: 5, url: 'https://www.loc.gov/resource/x/' }],
+        },
+      ],
+      ['absent resources', { ...itemBase }],
+      ['empty resources', { ...itemBase, resources: [] }],
+      [
+        'non-array resources',
+        { ...itemBase, resources: { files: 3, url: 'https://www.loc.gov/r/' } },
+      ],
+      ['only url-less resources', { ...itemBase, resources: [{ files: 2 }] }],
+      ['only empty-string url', { ...itemBase, resources: [{ url: '', files: 2 }] }],
+      ['only null/primitive entries', { ...itemBase, resources: [null, 'bad', 123, []] }],
+      [
+        'url-bearing resource missing files (no partial sum)',
+        {
+          ...itemBase,
+          resources: [
+            { url: 'https://www.loc.gov/resource/a/', files: 3 },
+            { url: 'https://www.loc.gov/resource/b/' },
+          ],
+        },
+      ],
+      [
+        'negative files on url-bearing resource',
+        {
+          ...itemBase,
+          resources: [
+            { url: 'https://www.loc.gov/resource/a/', files: 3 },
+            { url: 'https://www.loc.gov/resource/b/', files: -1 },
+          ],
+        },
+      ],
+      [
+        'non-integer files on url-bearing resource',
+        { ...itemBase, resources: [{ url: 'https://www.loc.gov/resource/a/', files: 1.5 }] },
+      ],
+      [
+        'string files on url-bearing resource',
+        { ...itemBase, resources: [{ url: 'https://www.loc.gov/resource/a/', files: '3' }] },
+      ],
+      [
+        'null files on url-bearing resource',
+        { ...itemBase, resources: [{ url: 'https://www.loc.gov/resource/a/', files: null }] },
+      ],
+      [
+        'boolean files on url-bearing resource',
+        { ...itemBase, resources: [{ url: 'https://www.loc.gov/resource/a/', files: true }] },
+      ],
+      [
+        'overflow past MAX_SAFE_INTEGER',
+        {
+          ...itemBase,
+          resources: [
+            { url: 'https://www.loc.gov/resource/a/', files: Number.MAX_SAFE_INTEGER },
+            { url: 'https://www.loc.gov/resource/b/', files: 1 },
+          ],
+        },
+      ],
+      [
+        'unsafe integer files (MAX_SAFE_INTEGER + 1)',
+        {
+          ...itemBase,
+          resources: [
+            { url: 'https://www.loc.gov/resource/a/', files: Number.MAX_SAFE_INTEGER + 1 },
+          ],
+        },
+      ],
+    ])('omits page_total for %s', async (_label, row) => {
+      const { item } = await searchRow(row);
+      expect(item).not.toHaveProperty('page_total');
+    });
+  });
 });
 
 describe('LocApiService subjects and facets (#57)', () => {
@@ -1079,12 +1304,12 @@ describe('LocApiService subjects and facets (#57)', () => {
     );
 
     const sent = new URL(String(fetchSpy.mock.calls[0]![0]));
-    expect(sent.searchParams.get('at')).toBe('results,pagination,facets');
+    expect(sent.searchParams.get('at')).toBe('results,pagination,facets,options.is_partial');
     const subject = POSTERS_PHOTOS_SEARCH.facets.find((f) => f.type === 'subject')!;
     expect(result.facets?.subject).toEqual(
       subject.filters.map((f) => ({ value: f.value, count: f.count })),
     );
-    expect(result.facets?.location[0]).toEqual({ value: 'united states', count: 3245 });
+    expect(result.facets?.location?.[0]).toEqual({ value: 'united states', count: 3245 });
     expect(result.facets?.location).toHaveLength(10);
   });
 
@@ -1098,7 +1323,7 @@ describe('LocApiService subjects and facets (#57)', () => {
     );
 
     const sent = new URL(String(fetchSpy.mock.calls[0]![0]));
-    expect(sent.searchParams.get('at')).toBe('results,pagination');
+    expect(sent.searchParams.get('at')).toBe('results,pagination,options.is_partial');
     expect(result).not.toHaveProperty('facets');
     expect(result.items).toHaveLength(POSTERS_PHOTOS_SEARCH.results.length);
   });
@@ -1388,7 +1613,7 @@ describe('LocApiService subjects and facets (#57)', () => {
           count: 1,
         },
       ]);
-      expect(facets?.location[1]).toEqual({ value: 'california', count: 333 });
+      expect(facets?.location?.[1]).toEqual({ value: 'california', count: 333 });
       expect(facets?.location).toHaveLength(10);
       expect(facets?.subject).toEqual([]);
       expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -2589,6 +2814,138 @@ describe('LocApiService.getItem page window (#63)', () => {
         expect(fetchSpy).toHaveBeenCalledTimes(4);
       },
     );
+
+    describe('transcription skip-notice guidance (#113)', () => {
+      const TX_URL = 'https://tile.loc.gov/storage-services/service/afc/test/tx.xml';
+
+      it('points multi-page skipped transcription resources to ?sp=1 and leaves non-transcription resources without a hint', async () => {
+        serve(ORAL_HISTORY_ITEM_2015669156);
+        const result = await getLocApiService().getItem('2015669156', createMockContext(), options);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        const notices = result.matchNotices ?? [];
+        const videoNotice = notices.find((n) => n.includes('afc2010039_crhp0057_mv12'));
+        const txNotice = notices.find((n) => n.includes('afc2010039_crhp0057_Dixon_transcript'));
+        expect(videoNotice).toBeDefined();
+        expect(videoNotice).not.toContain('libofcongress_get_newspaper_page');
+        expect(txNotice).toContain('libofcongress_get_newspaper_page');
+        expect(txNotice).toContain(
+          'https://www.loc.gov/resource/afc2010039text.afc2010039_crhp0057_Dixon_transcript/?sp=1',
+        );
+      });
+
+      it.each([
+        ['missing index', { fulltext_derivative: undefined }, undefined],
+        ['invalid index URL', { fulltext_derivative: 'http://tile.loc.gov/bad.json' }, undefined],
+        [
+          'unavailable index',
+          { fulltext_derivative: 'https://tile.loc.gov/fail.json' },
+          () => new Response(null, { status: 404 }),
+        ],
+        [
+          'unmappable index',
+          { fulltext_derivative: 'https://tile.loc.gov/badmap.json' },
+          () => Response.json({ 99: { fulltext: 'war' } }),
+        ],
+      ])(
+        'appends transcription guidance with bare url for a single-page resource on %s',
+        async (_label, patch, tile) => {
+          fetchSpy.mockImplementation(async (rawUrl) => {
+            const { hostname } = new URL(String(rawUrl));
+            if (hostname === 'www.loc.gov') {
+              return Response.json({
+                item: { title: 'Oral' },
+                resources: [
+                  {
+                    url: 'https://www.loc.gov/resource/oral.1/',
+                    files: [[]],
+                    fulltext: TX_URL,
+                    ...patch,
+                  },
+                ],
+              });
+            }
+            if (hostname === 'tile.loc.gov' && tile) return tile();
+            throw new Error(`unmocked fetch: ${hostname}`);
+          });
+          const result = await read();
+          const notice = result.matchNotices?.join(' ') ?? '';
+          expect(notice).toContain('libofcongress_get_newspaper_page');
+          expect(notice).toContain('https://www.loc.gov/resource/oral.1/ ');
+          expect(notice).not.toContain('?sp=1');
+        },
+      );
+
+      it('appends transcription guidance when a transcription resource is skipped after the deadline expires', async () => {
+        vi.useFakeTimers();
+        fetchSpy.mockImplementation(async (rawUrl) => {
+          const { hostname } = new URL(String(rawUrl));
+          if (hostname === 'www.loc.gov') {
+            await new Promise((resolve) => setTimeout(resolve, 49_500));
+            return Response.json({
+              item: { title: 'Slow' },
+              resources: [
+                {
+                  url: 'https://www.loc.gov/resource/oral.slow/',
+                  files: [[], []],
+                  fulltext_file: TX_URL,
+                  fulltext_derivative: 'https://tile.loc.gov/slow.json',
+                },
+              ],
+            });
+          }
+          if (hostname === 'tile.loc.gov') {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            return Response.json({ 1: { fulltext: 'war' } });
+          }
+          throw new Error(`unmocked fetch: ${hostname}`);
+        });
+        const call = read();
+        await vi.advanceTimersByTimeAsync(50_200);
+        const result = await call;
+        const notice = result.matchNotices?.join(' ') ?? '';
+        expect(notice).toContain('libofcongress_get_newspaper_page');
+        expect(notice).toContain('https://www.loc.gov/resource/oral.slow/?sp=1');
+      });
+
+      it.each([
+        ['empty files array', { files: [] }],
+        ['absent files key', {}],
+      ])(
+        'includes unpaged transcription resource (%s) with bare url and fetches no derivative',
+        async (_label, filesPatch) => {
+          serve({
+            item: { title: 'Unpaged' },
+            resources: [
+              {
+                url: '/resource/oral.unpaged/',
+                fulltext: TX_URL,
+                fulltext_derivative: 'https://tile.loc.gov/should-not-fetch.json',
+                ...filesPatch,
+              },
+            ],
+          });
+          const result = await read();
+          expect(fetchSpy).toHaveBeenCalledTimes(1);
+          expect(result.page_total).toBe(0);
+          const notice = result.matchNotices?.join(' ') ?? '';
+          expect(notice).toContain('Skipped https://www.loc.gov/resource/oral.unpaged/');
+          expect(notice).toContain('libofcongress_get_newspaper_page');
+          expect(notice).not.toContain('?sp=1');
+        },
+      );
+
+      it('does not add a skip notice for a url-less transcription resource', async () => {
+        serve({
+          item: { title: 'No URL' },
+          resources: [{ audio: 'https://tile.loc.gov/a.mp3', fulltext: TX_URL }],
+        });
+        const result = await read();
+        expect(result.resources[0]).toMatchObject({ has_transcription: true });
+        expect(result.matchNotices?.join(' ') ?? '').not.toContain(
+          'libofcongress_get_newspaper_page',
+        );
+      });
+    });
   });
 
   it('lists the first 50 of 582 book pages by default, each addressed by ?sp=N', async () => {
@@ -2785,6 +3142,7 @@ describe('LocApiService.getItem page window (#63)', () => {
       expect(result.resources).toEqual([
         {
           url: 'https://www.loc.gov/resource/ntscrm.00179292/',
+          caption: 'Digital viewing copy',
           page_count: 1,
           image: 'https://tile.loc.gov/storage-services/service/mbrs/ntscrm/00179292/00179292.gif',
           video: 'https://tile.loc.gov/storage-services/service/mbrs/ntscrm/00179292/00179292.mp4',
@@ -2905,6 +3263,34 @@ describe('LocApiService.getItem page window (#63)', () => {
       });
     });
 
+    it('flags a CRHP resource whose transcription sits under fulltext and leaves the video unflagged (#113)', async () => {
+      serve(ORAL_HISTORY_ITEM_2015669156);
+
+      const result = await getLocApiService().getItem('2015669156', createMockContext());
+
+      expect(result.resources[0]).not.toHaveProperty('has_transcription');
+      expect(result.resources[1]).toMatchObject({ page_count: 46, has_transcription: true });
+      expect(result.pages.every((p) => !p.has_text)).toBe(true);
+    });
+
+    it('falls through from ineligible fulltext_file to fulltext (including protocol-relative) (#113)', async () => {
+      const alt =
+        '//tile.loc.gov/storage-services/service/afc/afc2010039/afc2010039_crhp0057_Dixon_transcript/afc2010039_crhp0057_Dixon_transcript.xml';
+      serve({
+        ...MANUSCRIPT_ITEM_MAL4356500,
+        resources: [{ ...manuscript, fulltext_file: 'https://example.org/x.xml', fulltext: alt }],
+      });
+      const result = await getLocApiService().getItem('mal4356500', createMockContext());
+      expect(result.resources[0]).toMatchObject({ has_transcription: true });
+
+      serve({
+        ...MANUSCRIPT_ITEM_MAL4356500,
+        resources: [{ ...manuscript, fulltext_file: { bad: true }, fulltext: ['not-a-string'] }],
+      });
+      const neither = await getLocApiService().getItem('mal4356500', createMockContext());
+      expect(neither.resources[0]).not.toHaveProperty('has_transcription');
+    });
+
     it.each([
       ['a book volume .txt file', BOOK_ITEM_02007458.resources[0]!.fulltext_file],
       ['a crowd transcription .txt file', MANUSCRIPT_ITEM_MM77093930.resources[0]!.fulltext_file],
@@ -2943,6 +3329,159 @@ describe('LocApiService.getItem page window (#63)', () => {
 
       expect(resource).toMatchObject({ page_count: 4, url: manuscript.url });
       expect(resource).not.toHaveProperty('has_transcription');
+    });
+  });
+
+  describe('caption, reproduction_numbers, and collections (#118)', () => {
+    it('extracts 4 captions, 5 reproduction_numbers, and 1 collection on Migrant Mother (2017762891)', async () => {
+      serve(PHOTO_ITEM_2017762891);
+      const result = await getLocApiService().getItem('2017762891', createMockContext());
+
+      expect(result.resources.map((r) => r.caption)).toEqual([
+        'digital file from original neg.',
+        'digital file of b&w film copy neg. of unretouched fileprint showing thumb',
+        'digital file of print, post-conservation',
+        'digital file of print, pre-conservation',
+      ]);
+      expect(result.reproduction_numbers).toEqual([
+        'LC-DIG-fsa-8b29516 (digital file from original neg.)',
+        'LC-DIG-ppmsca-12883 (digital file from print, pre-conservation)',
+        'LC-DIG-ppmsca-23845 (digital file from print, post-conservation)',
+        'LC-USF34-T01-009058-C (b&w film dup. neg.)',
+        'LC-USZ62-95653 (b&w film copy neg. of an unretouched file, showing thumb)',
+      ]);
+      expect(result.collections).toEqual([
+        {
+          slug: 'fsa-owi-black-and-white-negatives',
+          title: 'farm security administration/office of war information black-and-white negatives',
+        },
+      ]);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('omits absent caption and returns empty reproduction_numbers on sanborn09294_003', async () => {
+      serve(MAP_ITEM_SANBORN09294_003);
+      const result = await getLocApiService().getItem('sanborn09294_003', createMockContext());
+
+      expect(result.resources[0]).not.toHaveProperty('caption');
+      expect(result.reproduction_numbers).toEqual([]);
+      expect(result.collections).toEqual([{ slug: 'sanborn-maps', title: 'sanborn maps' }]);
+    });
+
+    it('omits null, empty, whitespace, decoded-whitespace, and non-string captions; decodes once and trims', async () => {
+      serve(BOOK_ITEM_02007458);
+      expect(
+        (await getLocApiService().getItem('02007458', createMockContext())).resources[0],
+      ).not.toHaveProperty('caption');
+
+      serve(MANUSCRIPT_ITEM_MAL4356500);
+      expect(
+        (await getLocApiService().getItem('mal4356500', createMockContext())).resources[0],
+      ).not.toHaveProperty('caption');
+
+      serve({
+        item: { title: 'Captions' },
+        resources: [
+          { caption: '   \t\n  ' },
+          { caption: ' &#32; ' },
+          { caption: 123 },
+          { caption: { text: 'bad' } },
+          { caption: '  Side A &amp; &amp;lt;B&amp;gt;  ', audio: 'https://tile.loc.gov/a.mp3' },
+        ],
+      });
+      const { resources } = await getLocApiService().getItem('captions', createMockContext());
+      for (const idx of [0, 1, 2, 3]) expect(resources[idx]).not.toHaveProperty('caption');
+      expect(resources[4]?.caption).toBe('Side A & &lt;B&gt;');
+    });
+
+    it('splits reproduction_number on CRLF/CR/LF, accepts arrays, decodes once, drops blanks and non-strings', async () => {
+      serve({
+        item: {
+          title: 'Repro',
+          reproduction_number: [
+            '  LC-1 (a &amp; b)\r\n\r\nLC-2 &amp;amp; c\rLC-3\n   \n&#32;',
+            null,
+            42,
+            'LC-4',
+          ],
+        },
+        resources: [],
+      });
+      const result = await getLocApiService().getItem('repro', createMockContext());
+      expect(result.reproduction_numbers).toEqual(['LC-1 (a & b)', 'LC-2 &amp; c', 'LC-3', 'LC-4']);
+
+      serve({ item: { title: 'BadRepro', reproduction_number: { bad: true } }, resources: [] });
+      expect(
+        (await getLocApiService().getItem('bad', createMockContext())).reproduction_numbers,
+      ).toEqual([]);
+    });
+
+    it.each<[string, string, string | undefined]>([
+      ['www https with query', 'https://www.loc.gov/collections/civil-war/?fo=json', 'civil-war'],
+      ['bare loc.gov http', 'http://loc.gov/collections/maps/', 'maps'],
+      [
+        'subpath',
+        'https://www.loc.gov/collections/aaron-copland/about-this-collection/',
+        'aaron-copland',
+      ],
+      ['no trailing slash', 'https://www.loc.gov/collections/baseball-cards', 'baseball-cards'],
+      ['protocol-relative', '//www.loc.gov/collections/proto-col/', 'proto-col'],
+      ['root-relative', '/collections/root-col/', 'root-col'],
+      ['default port 443', 'https://www.loc.gov:443/collections/def-port/', 'def-port'],
+      ['percent-encoded segment', 'https://www.loc.gov/collections/foo%20bar/', 'foo%20bar'],
+      ['search link', 'https://www.loc.gov/search/?fa=partof:catalog', undefined],
+      ['collections in query', 'https://www.loc.gov/search/?q=/collections/fake/', undefined],
+      ['non-root collections path', 'https://www.loc.gov/other/collections/fake/', undefined],
+      ['empty slug', 'https://www.loc.gov/collections/?fo=json', undefined],
+      ['double slash empty slug', 'https://www.loc.gov/collections//about/', undefined],
+      ['single dot', 'https://www.loc.gov/collections/./', undefined],
+      ['double dot', 'https://www.loc.gov/collections/../', undefined],
+      ['encoded single dot', 'https://www.loc.gov/collections/%2e/', undefined],
+      ['encoded double dot', 'https://www.loc.gov/collections/%2e%2e/', undefined],
+      ['foreign host', 'https://evil.example/collections/fake/', undefined],
+      ['lookalike host', 'https://www.loc.gov.evil.example/collections/fake/', undefined],
+      ['non-http scheme', 'ftp://www.loc.gov/collections/fake/', undefined],
+      ['non-default port', 'https://www.loc.gov:8443/collections/fake/', undefined],
+      ['credentials', 'https://user:pass@www.loc.gov/collections/fake/', undefined],
+      ['bare non-URL', 'collections/fake/', undefined],
+    ])('collectionSlugFromUrl handles %s (%s)', async (_label, url, expectedSlug) => {
+      serve({ item: { title: 'T', partof: [{ url, title: 'Col' }] }, resources: [] });
+      const { collections } = await getLocApiService().getItem('t', createMockContext());
+      expect(collections).toEqual(expectedSlug ? [{ slug: expectedSlug, title: 'Col' }] : []);
+    });
+
+    it('skips malformed partof entries, decodes titles once, and deduplicates by slug keeping first valid entry', async () => {
+      serve({
+        item: {
+          title: 'Mixed partof',
+          partof: [
+            null,
+            'not-an-object',
+            ['array'],
+            { url: 123, title: 'Bad url' },
+            { url: 'https://www.loc.gov/collections/no-title/' },
+            { url: 'https://www.loc.gov/collections/first/', title: '  &#32; ' },
+            {
+              url: 'https://www.loc.gov/collections/first/?fo=json',
+              title: '  Arts &amp; &amp;amp; Letters  ',
+            },
+            {
+              url: 'https://www.loc.gov/collections/first/about-this-collection/',
+              title: 'Duplicate ignored',
+            },
+            { url: 'https://loc.gov/collections/second/', title: 'Second' },
+          ],
+        },
+        resources: [],
+      });
+      const result = await getLocApiService().getItem('mixed', createMockContext());
+      expect(result.collections).toEqual([
+        { slug: 'first', title: 'Arts & &amp; Letters' },
+        { slug: 'second', title: 'Second' },
+      ]);
+
+      serve({ item: { title: 'NonArray', partof: { url: '/collections/x/' } }, resources: [] });
+      expect((await getLocApiService().getItem('na', createMockContext())).collections).toEqual([]);
     });
   });
 
@@ -3082,10 +3621,10 @@ describe('LocApiService.searchNewspapers', () => {
       expect(params.get('fa')).toBe(
         'location_state:ohio|partof_title:tägliches cincinnatier volksblatt (cincinnati [ohio]) 1885-1919|language:german',
       );
-      expect(params.get('at')).toBe('results,pagination');
+      expect(params.get('at')).toBe('results,pagination,options.is_partial');
     });
 
-    it('with includeFacets, requests the facet block and returns the title, state, and language facets in LOC order', async () => {
+    it('with includeFacets, requests the facet block and returns the newspaper facets in LOC order', async () => {
       const fetchSpy = mockFetch(LUSITANIA_1915_FACETS);
       vi.stubGlobal('fetch', fetchSpy);
       const result = await getLocApiService().searchNewspapers(
@@ -3094,19 +3633,22 @@ describe('LocApiService.searchNewspapers', () => {
       );
 
       expect(new URL(fetchSpy.mock.calls[0]![0] as string).searchParams.get('at')).toBe(
-        'results,pagination,facets',
+        'results,pagination,facets,options.is_partial',
       );
       expect(result.facets).toEqual({
         newspaper_title: capturedFacet(LUSITANIA_1915_FACETS, 'partof_title'),
         state: capturedFacet(LUSITANIA_1915_FACETS, 'location_state'),
+        city: [],
+        county: [],
         language: capturedFacet(LUSITANIA_1915_FACETS, 'language'),
+        ethnic_press: capturedFacet(LUSITANIA_1915_FACETS, 'subject_ethnicity'),
       });
       expect(result.facets?.newspaper_title).toHaveLength(10);
-      expect(result.facets?.newspaper_title[1]).toEqual({
+      expect(result.facets?.newspaper_title?.[1]).toEqual({
         value: 'evening star (washington, d.c.) 1854-1972',
         count: 23,
       });
-      expect(result.facets?.state[1]).toEqual({ value: 'district of columbia', count: 47 });
+      expect(result.facets?.state?.[1]).toEqual({ value: 'district of columbia', count: 47 });
       // subject_ethnicity also lists "german" (5); the language facet's own count is 52.
       expect(result.facets?.language).toContainEqual({ value: 'german', count: 52 });
       expect(result.facets?.language).toHaveLength(6);
@@ -3129,7 +3671,14 @@ describe('LocApiService.searchNewspapers', () => {
         createMockContext(),
       );
       expect(result.items).toEqual([]);
-      expect(result.facets).toEqual({ newspaper_title: [], state: [], language: [] });
+      expect(result.facets).toEqual({
+        newspaper_title: [],
+        state: [],
+        city: [],
+        county: [],
+        language: [],
+        ethnic_press: [],
+      });
     });
 
     it("carries each row's language array as languages, absent when LOC sends none", async () => {
@@ -3420,6 +3969,24 @@ describe('LocApiService.browseCollections', () => {
     const svc = getLocApiService();
     const result = await svc.browseCollections({ page: 1 }, ctx);
     expect(result.items[0]!.slug).toBe('my-collection');
+  });
+
+  it('reuses collectionSlugFromUrl: accepts loc.gov and falls back to title for foreign hosts (#118)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch(
+        JSON.stringify({
+          results: [
+            { url: 'http://loc.gov/collections/bare-host/?fo=json', title: 'Bare Host' },
+            { url: 'https://evil.example/collections/spoofed/', title: 'Fallback Title' },
+            { url: 'https://www.loc.gov/search/?q=/collections/in-query/', title: 'Query Title' },
+          ],
+          pagination: { total: 3, perpage: 25, pages: 1 },
+        }),
+      ),
+    );
+    const result = await getLocApiService().browseCollections({ page: 1 }, createMockContext());
+    expect(result.items.map((i) => i.slug)).toEqual(['bare-host', 'fallback-title', 'query-title']);
   });
 });
 
@@ -3982,6 +4549,118 @@ describe('LocApiService.getNewspaperPage', () => {
         expect(requested(spy)[1]).toBe(GETTYSBURG_FILE);
       });
 
+      it('reads a CRHP transcript from resource.fulltext and a VHP <TEI.2> transcript from resource.fulltext_file (#113)', async () => {
+        const crhpUrl =
+          'https://www.loc.gov/resource/afc2010039text.afc2010039_crhp0057_Dixon_transcript/?sp=11';
+        const crhpSpy = serveTranscription(CRHP_DIXON_PAGE_11, () =>
+          fileResponse(CRHP_DIXON_TEI_EXCERPT),
+        );
+        const crhp = await getLocApiService().getNewspaperPage(crhpUrl, createMockContext());
+        expect(crhp).toMatchObject({
+          item_id: '2015669156',
+          sequence: 11,
+          segment_count: 46,
+          ocr_available: true,
+          text_scope: 'document',
+        });
+        expect(crhp.ocr_text).toContain('Civil Rights History Project');
+        expect(requested(crhpSpy)).toEqual([
+          `${crhpUrl}${PROJECTION}`,
+          CRHP_DIXON_PAGE_11.resource.fulltext,
+        ]);
+
+        const vhpUrl = 'https://www.loc.gov/resource/afc2001001.85911.sr0001001/';
+        const vhpSpy = serveTranscription(VHP_ALEXANDER_RESOURCE, () =>
+          fileResponse(VHP_ALEXANDER_TEI_EXCERPT),
+        );
+        const vhp = await getLocApiService().getNewspaperPage(vhpUrl, createMockContext());
+        expect(vhp).toMatchObject({ ocr_available: true, text_scope: 'document' });
+        expect(vhp).not.toHaveProperty('ocrMiss');
+        expect(vhp.ocr_text).toContain('Stephen J. McHugh');
+        expect(requested(vhpSpy)).toEqual([
+          `${vhpUrl}?fo=json&at=item,resource,fulltext_service`,
+          VHP_ALEXANDER_RESOURCE.resource.fulltext_file,
+        ]);
+      });
+
+      it('prefers fulltext_file over fulltext when both are eligible, and fulltext_service over both (#113)', async () => {
+        const bothSpy = serveTranscription({
+          ...GETTYSBURG_NICOLAY_PAGE_1,
+          resource: {
+            ...GETTYSBURG_NICOLAY_PAGE_1.resource,
+            fulltext: CRHP_DIXON_PAGE_11.resource.fulltext,
+          },
+        });
+        await getLocApiService().getNewspaperPage(GETTYSBURG_PAGE_URL, createMockContext());
+        expect(requested(bothSpy)[1]).toBe(GETTYSBURG_FILE);
+
+        const svcSpy = serveTranscription(
+          {
+            ...CRHP_DIXON_PAGE_11,
+            fulltext_service: MANUSCRIPT_PAGE_3.fulltext_service,
+            resource: { ...CRHP_DIXON_PAGE_11.resource, fulltext_file: GETTYSBURG_FILE },
+          },
+          () => fileResponse(MANUSCRIPT_PAGE_3_TEXT, 200, 'application/json'),
+        );
+        const res = await getLocApiService().getNewspaperPage(
+          GETTYSBURG_PAGE_URL,
+          createMockContext(),
+        );
+        expect(res.text_scope).toBe('page');
+        expect(requested(svcSpy)[1]).toBe(
+          'https://tile.loc.gov/text-services/word-coordinates-service?segment=%2Fservice%2Fgdc%2Fgdccrowd%2Fmss%2Fmss93930%2Fmss93930-001%2F0000%2F0003.txt&format=plain_text&full_text=1',
+        );
+      });
+
+      it.each([
+        ['empty string', ''],
+        ['non-string object', { url: GETTYSBURG_FILE }],
+        ['.txt file', 'https://tile.loc.gov/storage-services/service/book.txt'],
+        ['ALTO URL', NEWSPAPER_PAGE_1.resource.fulltext_file],
+        ['foreign host', 'https://example.org/x.xml'],
+        ['http scheme', 'http://tile.loc.gov/x.xml'],
+        ['non-default port', 'https://tile.loc.gov:8443/x.xml'],
+        ['credentials', 'https://user:pass@tile.loc.gov/x.xml'],
+      ])(
+        'falls through from ineligible fulltext_file (%s) to fulltext (#113)',
+        async (_label, badFile) => {
+          const spy = serveTranscription(
+            {
+              ...CRHP_DIXON_PAGE_11,
+              resource: {
+                ...CRHP_DIXON_PAGE_11.resource,
+                fulltext_file: badFile,
+                fulltext: CRHP_DIXON_PAGE_11.resource.fulltext.replace('https:', ''),
+              },
+            },
+            () => fileResponse(CRHP_DIXON_TEI_EXCERPT),
+          );
+          const result = await getLocApiService().getNewspaperPage(
+            GETTYSBURG_PAGE_URL,
+            createMockContext(),
+          );
+          expect(result).toMatchObject({ ocr_available: true, text_scope: 'document' });
+          expect(requested(spy)[1]).toBe(CRHP_DIXON_PAGE_11.resource.fulltext);
+        },
+      );
+
+      it('treats the page as having no text when both fulltext_file and fulltext are ineligible (#113)', async () => {
+        const spy = serveTranscription({
+          ...CRHP_DIXON_PAGE_11,
+          resource: {
+            ...CRHP_DIXON_PAGE_11.resource,
+            fulltext_file: 'https://example.org/a.xml',
+            fulltext: 'https://tile.loc.gov/a.txt',
+          },
+        });
+        const result = await getLocApiService().getNewspaperPage(
+          GETTYSBURG_PAGE_URL,
+          createMockContext(),
+        );
+        expect(result).toMatchObject({ ocr_available: false, ocr_text: '' });
+        expect(requested(spy)).toEqual([`${GETTYSBURG_PAGE_URL}${PROJECTION}`]);
+      });
+
       it('reads the page’s own text service, never the transcription, when the page has both', async () => {
         const spy = serveTranscription(
           { ...GETTYSBURG_NICOLAY_PAGE_1, fulltext_service: MANUSCRIPT_PAGE_3.fulltext_service },
@@ -4432,7 +5111,16 @@ describe('LocApiService out-of-range 404 (#40)', () => {
       path: '/newspapers/',
       call: (svc, ctx, page) =>
         svc.searchNewspapers({ query: 'zyzzyva', includeFacets: true, limit: 3, page }, ctx),
-      extra: { facets: { newspaper_title: [], state: [], language: [] } },
+      extra: {
+        facets: {
+          newspaper_title: [],
+          state: [],
+          city: [],
+          county: [],
+          language: [],
+          ethnic_press: [],
+        },
+      },
     },
     {
       name: 'collections browse',
@@ -4459,6 +5147,7 @@ describe('LocApiService out-of-range 404 (#40)', () => {
             hasNext: false,
             ceilingReached: false,
           },
+          partial: false,
           ...extra,
         });
         expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -4805,6 +5494,381 @@ describe('LocApiService upstream text (#65)', () => {
       'Schéhérazade, Firebird, Petrouchka, L’Après-midi d’un Faune',
     );
     expect(items[1]!.slug).toBe('ballets-russes-de-serge-diaghilev');
+  });
+});
+
+describe('partial search responses (#112)', () => {
+  const COLLECTIONS_PARTIAL_EMPTY = {
+    'options.is_partial': true,
+    pagination: { current: 1, from: 0, of: 0, perpage: 2, results: '0 - 0', to: 0, total: 1 },
+    results: [],
+  };
+
+  beforeEach(async () => {
+    initLocApiService(config, await createInMemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('requests options.is_partial in at= across search, searchNewspapers, and browseCollections', async () => {
+    const fetchSpy = serveByHost({
+      'www.loc.gov': { 'options.is_partial': {}, results: [], pagination: { of: 0, perpage: 25 } },
+    });
+    const svc = getLocApiService();
+    vi.useFakeTimers();
+    const calls = [
+      () => svc.search({ query: 'jazz' }, createMockContext()),
+      () => svc.search({ query: 'jazz', includeFacets: true }, createMockContext()),
+      () => svc.searchNewspapers({ query: 'flu' }, createMockContext()),
+      () => svc.searchNewspapers({ query: 'flu', includeFacets: true }, createMockContext()),
+      () => svc.browseCollections({}, createMockContext()),
+    ];
+    for (const invoke of calls) {
+      const pending = invoke();
+      await vi.runAllTimersAsync();
+      await pending;
+    }
+    vi.useRealTimers();
+
+    expect(fetchSpy.mock.calls.map(([u]) => new URL(String(u)).searchParams.get('at'))).toEqual([
+      'results,pagination,options.is_partial',
+      'results,pagination,facets,options.is_partial',
+      'results,pagination,options.is_partial',
+      'results,pagination,facets,options.is_partial',
+      'results,pagination,options.is_partial',
+    ]);
+  });
+
+  it.each([{}, undefined, false, null, 'true', 1, []])(
+    'treats options.is_partial %j as complete, even with empty results',
+    async (flag) => {
+      const body: Record<string, unknown> = { results: [], pagination: { of: 0, perpage: 25 } };
+      if (flag !== undefined) body['options.is_partial'] = flag;
+      serveByHost({ 'www.loc.gov': body });
+
+      const result = await getLocApiService().search({ query: 'none' }, createMockContext());
+
+      expect(result.items).toEqual([]);
+      expect(result.partial).toBe(false);
+    },
+  );
+
+  it.each([
+    [
+      'search page 1',
+      () => getLocApiService().search({ query: 'gettysburg' }, createMockContext()),
+      { 'options.is_partial': true, results: [], pagination: { of: 0, perpage: 25 } },
+    ],
+    [
+      'search page 3 with pages: 0',
+      () => getLocApiService().search({ query: 'gettysburg', page: 3 }, createMockContext()),
+      { 'options.is_partial': true, results: [], pagination: { of: 0, pages: 0, perpage: 25 } },
+    ],
+    [
+      'searchNewspapers page 1',
+      () => getLocApiService().searchNewspapers({ query: 'flu' }, createMockContext()),
+      JSON.parse(FLU_1918_10_18_PARTIAL_EMPTY) as unknown,
+    ],
+    [
+      'searchNewspapers page 2 with pages: 0',
+      () => getLocApiService().searchNewspapers({ query: 'flu', page: 2 }, createMockContext()),
+      { 'options.is_partial': true, results: [], pagination: { of: 0, pages: 0, perpage: 25 } },
+    ],
+    [
+      'browseCollections page 1',
+      () => getLocApiService().browseCollections({}, createMockContext()),
+      COLLECTIONS_PARTIAL_EMPTY,
+    ],
+    [
+      'browseCollections page 2 with pages: 0',
+      () => getLocApiService().browseCollections({ page: 2 }, createMockContext()),
+      { ...COLLECTIONS_PARTIAL_EMPTY, pagination: { of: 0, pages: 0, perpage: 2 } },
+    ],
+  ])(
+    'fails %s partial empty response with incomplete_results after one request',
+    async (_label, run, body) => {
+      const fetchSpy = serveByHost({ 'www.loc.gov': body });
+
+      await expect(run()).rejects.toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'incomplete_results', retryable: true },
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['404 overshoot', 404, 9],
+    ['400 past ceiling', 400, 4001],
+  ])(
+    'keeps %s out-of-range page non-partial with empty facets even if body carries is_partial',
+    async (_label, status, page) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL) => {
+          if (new URL(String(url)).hostname !== 'www.loc.gov') {
+            throw new Error(`unmocked fetch: ${String(url)}`);
+          }
+          return new Response(JSON.stringify({ 'options.is_partial': true }), { status });
+        }),
+      );
+
+      const result = await getLocApiService().search(
+        { query: 'posters', page, includeFacets: true },
+        createMockContext(),
+      );
+
+      expect(result.partial).toBe(false);
+      expect(result.items).toEqual([]);
+      expect(result.pagination.pages).toBe(0);
+      expect(result.facets).toEqual({
+        subject: [],
+        location: [],
+        contributor: [],
+        format: [],
+        date: [],
+      });
+    },
+  );
+
+  it('omits missing facets and grouping-only dates on a partial search, keeping [] when complete', async () => {
+    const row = {
+      id: 'https://www.loc.gov/item/1/',
+      title: 'One',
+      url: 'https://www.loc.gov/item/1/',
+    };
+    const facets = [
+      { type: 'subject', filters: [{ value: 'jazz', count: 2 }] },
+      {
+        type: 'dates',
+        filters: [{ value: 'DAY', count: 0, on: null, title: '1918-10-18/1918-10-18' }],
+      },
+    ];
+    serveByHost({
+      'www.loc.gov': { 'options.is_partial': true, results: [row], pagination: { of: 2 }, facets },
+    });
+    const partial = await getLocApiService().search(
+      { query: 'jazz', includeFacets: true },
+      createMockContext(),
+    );
+    expect(partial.partial).toBe(true);
+    expect(partial.facets).toStrictEqual({ subject: [{ value: 'jazz', count: 2 }] });
+    expect(partial.facets).not.toHaveProperty('date');
+    expect(partial.facets).not.toHaveProperty('location');
+
+    serveByHost({
+      'www.loc.gov': { 'options.is_partial': true, results: [row], pagination: { of: 1 } },
+    });
+    const noFacets = await getLocApiService().search(
+      { query: 'jazz', includeFacets: true },
+      createMockContext(),
+    );
+    expect(noFacets.facets).toStrictEqual({});
+
+    serveByHost({
+      'www.loc.gov': { 'options.is_partial': {}, results: [row], pagination: { of: 2 }, facets },
+    });
+    const complete = await getLocApiService().search(
+      { query: 'jazz', includeFacets: true },
+      createMockContext(),
+    );
+    expect(complete.partial).toBe(false);
+    expect(complete.facets).toStrictEqual({
+      subject: [{ value: 'jazz', count: 2 }],
+      location: [],
+      contributor: [],
+      format: [],
+      date: [],
+    });
+  });
+
+  it('keeps date facet on a partial search when a real band accompanies a grouping header', async () => {
+    serveByHost({
+      'www.loc.gov': {
+        'options.is_partial': true,
+        results: [
+          { id: 'https://www.loc.gov/item/1/', title: 'One', url: 'https://www.loc.gov/item/1/' },
+        ],
+        pagination: { of: 5 },
+        facets: [
+          {
+            type: 'dates',
+            filters: [
+              { value: 'YEAR', count: 5, on: null, title: '1918/1918' },
+              { title: '1918', count: 5, on: '/search/?dates=1918' },
+            ],
+          },
+        ],
+      },
+    });
+    const result = await getLocApiService().search(
+      { query: 'flu', includeFacets: true },
+      createMockContext(),
+    );
+    expect(result.facets).toStrictEqual({
+      date: [{ label: '1918', count: 5, date_start: 1918, date_end: 1918 }],
+    });
+  });
+
+  it('omits absent newspaper facets on a partial response while keeping present ones', async () => {
+    serveByHost({ 'www.loc.gov': JSON.parse(TITANIC_1912_04_16_PARTIAL_FACETS) as unknown });
+    const withSome = await getLocApiService().searchNewspapers(
+      { query: 'titanic', includeFacets: true },
+      createMockContext(),
+    );
+    expect(withSome.partial).toBe(true);
+    expect(withSome.facets?.city).toEqual([
+      { value: 'augusta', count: 3 },
+      { value: 'missoula', count: 3 },
+      { value: 'hattiesburg', count: 2 },
+      { value: 'lewistown', count: 1 },
+      { value: 'shreveport', count: 1 },
+    ]);
+    expect(withSome.facets?.county?.[0]).toEqual({ value: 'missoula', count: 3 });
+    expect(withSome.facets).not.toHaveProperty('ethnic_press');
+
+    serveByHost({ 'www.loc.gov': JSON.parse(INFLUENZA_1918_AFRICAN_AMERICAN_PARTIAL) as unknown });
+    const withNone = await getLocApiService().searchNewspapers(
+      { query: 'influenza', includeFacets: true },
+      createMockContext(),
+    );
+    expect(withNone.partial).toBe(true);
+    expect(withNone.facets).toStrictEqual({});
+  });
+});
+
+describe('city, county, and ethnic_press newspaper filters (#120)', () => {
+  beforeEach(async () => {
+    initLocApiService(config, await createInMemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('sends city, county, and ethnicPress verbatim alongside existing filters in fa', async () => {
+    const fetchSpy = serveByHost({
+      'www.loc.gov': JSON.parse(INFLUENZA_1918_AFRICAN_AMERICAN_PARTIAL) as unknown,
+    });
+    await getLocApiService().searchNewspapers(
+      {
+        query: 'influenza',
+        state: 'WA',
+        city: 'St. Paul',
+        county: 'Cook County',
+        newspaperTitle: "cayton's weekly (seattle, wash.) 1916-1921",
+        language: 'English',
+        ethnicPress: 'African American',
+      },
+      createMockContext(),
+    );
+
+    expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('fa')).toBe(
+      "location_state:washington|location_city:St. Paul|location_county:Cook County|partof_title:cayton's weekly (seattle, wash.) 1916-1921|language:English|subject_ethnicity:African American",
+    );
+  });
+
+  it('extracts cities, counties, and ethnic_press decoded once and omits absent or empty arrays', async () => {
+    const captured = JSON.parse(INFLUENZA_1918_AFRICAN_AMERICAN_PARTIAL) as {
+      results: Array<Record<string, unknown>>;
+    };
+    const partialTitanic = JSON.parse(TITANIC_1912_04_16_PARTIAL_FACETS) as {
+      results: Array<Record<string, unknown>>;
+    };
+    const [first, second] = captured.results;
+    const decoded = {
+      url: 'https://www.loc.gov/resource/sn000/1918-10-01/ed-1/?sp=1',
+      title: 'Decoded',
+      location_city: ['lynden', 'everson &amp; sumas'],
+      location_county: [],
+      subject_ethnicity: ['german &amp; austrian'],
+    };
+    serveByHost({
+      'www.loc.gov': {
+        'options.is_partial': {},
+        results: [first, second, partialTitanic.results[0], decoded],
+        pagination: { of: 4, perpage: 25 },
+      },
+    });
+
+    const result = await getLocApiService().searchNewspapers(
+      { query: 'influenza' },
+      createMockContext(),
+    );
+    expect(result.items[0]).toMatchObject({
+      cities: ['phoenix'],
+      counties: ['maricopa'],
+      ethnic_press: ['african american'],
+    });
+    expect(result.items[1]).toMatchObject({
+      cities: ['seattle'],
+      counties: ['king'],
+      ethnic_press: ['african american'],
+    });
+    expect(result.items[2]?.cities).toEqual(['augusta']);
+    expect(result.items[2]).not.toHaveProperty('counties');
+    expect(result.items[2]).not.toHaveProperty('ethnic_press');
+    expect(result.items[3]?.cities).toEqual(['lynden', 'everson & sumas']);
+    expect(result.items[3]).not.toHaveProperty('counties');
+    expect(result.items[3]?.ethnic_press).toEqual(['german & austrian']);
+  });
+});
+
+describe('typographic double-quote folding on LOC queries (#114)', () => {
+  beforeEach(async () => {
+    initLocApiService(config, await createInMemoryStorage());
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('folds typographic double quotes on search, searchNewspapers, and browseCollections while leaving apostrophes, dashes, and filters unchanged', async () => {
+    const fetchSpy = serveByHost({
+      'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25, pages: 0 } },
+    });
+    const svc = getLocApiService();
+    const ctx = createMockContext();
+
+    await svc.search(
+      {
+        query: '\u201cchurch school\u201d women\u2019s 1861\u20131865',
+        subjectTerms: ['\u201cquoted\u201d', 'women\u2019s rights'],
+        location: '\u201cd.c.\u201d',
+        contributor: 'o\u2019neill, \u201ceugene\u201d',
+      },
+      ctx,
+    );
+    await svc.searchNewspapers(
+      {
+        query: '\u00abtitanic\u00bb \u201912',
+        newspaperTitle: 'the \u201cstar\u201d',
+        city: '\u201cseattle\u201d',
+        county: '\u201cking\u201d',
+        ethnicPress: '\u201cgerman\u201d',
+      },
+      ctx,
+    );
+    await svc.browseCollections({ query: '\u201ecivil war\u201c' }, ctx);
+
+    const searchParams = new URL(String(fetchSpy.mock.calls[0]![0])).searchParams;
+    expect(searchParams.get('q')).toBe('"church school" women\u2019s 1861\u20131865');
+    expect(searchParams.get('fa')).toBe(
+      'subject:\u201cquoted\u201d|subject:women\u2019s rights|location:\u201cd.c.\u201d|contributor:o\u2019neill, \u201ceugene\u201d',
+    );
+    const newsParams = new URL(String(fetchSpy.mock.calls[1]![0])).searchParams;
+    expect(newsParams.get('q')).toBe('"titanic" \u201912');
+    expect(newsParams.get('fa')).toBe(
+      'location_city:\u201cseattle\u201d|location_county:\u201cking\u201d|partof_title:the \u201cstar\u201d|subject_ethnicity:\u201cgerman\u201d',
+    );
+    const colParams = new URL(String(fetchSpy.mock.calls[2]![0])).searchParams;
+    expect(colParams.get('q')).toBe('"civil war"');
   });
 });
 

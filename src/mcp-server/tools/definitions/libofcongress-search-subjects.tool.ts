@@ -8,6 +8,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { noticeWriter, renderNotice } from '@/mcp-server/tools/notices.js';
 import { inlineText } from '@/mcp-server/tools/render-text.js';
 import { getLcLinkedDataService } from '@/services/lc-linked-data/lc-linked-data-service.js';
+import { normalizeExclusionDashes } from '@/services/loc-api/loc-text.js';
 import { limitExceeded, pageLimitFor } from '@/services/page-limit.js';
 
 /** Most headings one call returns, matching id.loc.gov's page cap. */
@@ -18,7 +19,7 @@ const TOOL_NAME = 'libofcongress_search_subjects';
 export const locSearchSubjects = tool(TOOL_NAME, {
   title: 'Search LC Subject Headings',
   description:
-    'Search Library of Congress Subject Headings (LCSH) by keyword. Returns authorized subject headings and their URIs in a stable paged order, promoting an exact match from the first 50 results to the start; a partial word with no keyword match returns the headings that begin with it. Use the returned label as the subject filter in libofcongress_search_items — LCSH uses precise, standardized terms that differ from natural language (e.g., "World War, 1939-1945" not "World War II"; "Aerial photography" not "Photography, Aerial"). Running this tool before a subject-filtered libofcongress_search_items dramatically improves result quality.',
+    'Search Library of Congress Subject Headings (LCSH) by keyword. Returns authorized subject headings and their URIs in a stable paged order, promoting an exact match from the first 50 results to the start; at offset 0 (except "*" and leading-exclusion queries), also returns exact_matches with any exact authorized-label or variant-label (including former heading) matches from the top 10 left-anchored hits, separate from subjects, total, limit, and next_offset. A partial word with no keyword match returns the headings that begin with it. Use the returned label as the subject filter in libofcongress_search_items — LCSH uses precise, standardized terms that differ from natural language (e.g., "World War, 1939-1945" not "World War II"; "Aerial photography" not "Photography, Aerial"). Running this tool before a subject-filtered libofcongress_search_items dramatically improves result quality.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   inputAliases: { q: 'query', keyword: 'query', keywords: 'query' },
   input: z.object({
@@ -27,7 +28,7 @@ export const locSearchSubjects = tool(TOOL_NAME, {
       .trim()
       .min(1)
       .describe(
-        'Keyword or partial subject heading with at least one letter or number in any script (e.g., "civil war", "immigration", "jazz"). Use "*" for all headings. A leading hyphen excludes a word (e.g., "-jazz").',
+        'Keyword or partial subject heading with at least one letter or number in any script (e.g., "civil war", "immigration", "jazz"). Use "*" for all headings. A hyphen or typographic dash directly before a word at the start or after whitespace excludes that word (e.g., "-jazz", "music -jazz"); typographic dashes in that position are normalized to ASCII "-".',
       ),
     limit: z
       .number()
@@ -64,7 +65,32 @@ export const locSearchSubjects = tool(TOOL_NAME, {
           .describe('A single LCSH subject heading record.'),
       )
       .describe(
-        'A page of matching LCSH headings in the same order across offsets and limits. An exact match from the initial 50 entries is promoted to the start. To see how many LOC items carry a heading, pass its label as the libofcongress_search_items subject filter and read total.',
+        'A page of matching LCSH headings in the same order across offsets and limits. An exact match from the initial 50 entries is promoted to the start (folding typographic quotes, apostrophes, and dashes on both sides). To see how many LOC items carry a heading, pass its label as the libofcongress_search_items subject filter and read total; headings ending in an abbreviated place (e.g., "Pa.") can split item counts across dotted and undotted forms, so check the notice for the alternate form to search separately.',
+      ),
+    exact_matches: z
+      .array(
+        z
+          .object({
+            label: z
+              .string()
+              .describe(
+                'Standardized LCSH heading — use this exact string in the libofcongress_search_items subject filter.',
+              ),
+            uri: z
+              .string()
+              .describe('Stable LOC URI identifying this subject heading in the authority file.'),
+            matched_variant: z
+              .string()
+              .optional()
+              .describe(
+                'Exact variant or former heading that matched when the authorized label itself did not (e.g., "Cookery" → "Cooking", "Aliens" → "Noncitizens"). Absent on direct authorized-label matches. LOC\'s item index can still hold items under the variant alongside the current heading (for example, "aliens" and "noncitizens" overlap only slightly), so check both when completeness matters.',
+              ),
+          })
+          .describe('An exact authorized-label or variant-label LCSH match.'),
+      )
+      .optional()
+      .describe(
+        'Exact authorized-label matches first, then exact variant-label matches, found within the top 10 left-anchored hits (case-insensitive, folding typographic quotes, apostrophes, and dashes on both sides; deduplicated by URI with authorized-label matches taking precedence). Populated only at offset 0 for queries other than "*" and leading exclusions; omitted when empty or when offset > 0. Separate from subjects, total, limit, and next_offset.',
       ),
     total: z.number().describe('Number of subject headings returned.'),
     next_offset: z
@@ -80,7 +106,7 @@ export const locSearchSubjects = tool(TOOL_NAME, {
     effectiveQuery: z
       .string()
       .describe(
-        'The query as submitted to the id.loc.gov subject suggest endpoint, after trimming.',
+        'The query as submitted to the id.loc.gov subject suggest endpoint, after trimming and normalizing typographic exclusion dashes before a word to ASCII "-".',
       ),
     truncated: z
       .boolean()
@@ -100,7 +126,7 @@ export const locSearchSubjects = tool(TOOL_NAME, {
       .string()
       .optional()
       .describe(
-        'Continuation instructions, a past-end or no-match recovery hint, and disclosure of a capped limit. Absent on an uncapped final page.',
+        'Continuation instructions, a past-end or no-match recovery hint, disclosure of a capped limit, or disclosure that the parallel exact-match lookup could not be completed. Absent on an uncapped final page.',
       ),
   },
 
@@ -134,31 +160,39 @@ export const locSearchSubjects = tool(TOOL_NAME, {
   ],
 
   async handler(input, ctx) {
-    if (input.query !== '*' && !/[\p{L}\p{N}]/u.test(input.query)) {
+    const query = normalizeExclusionDashes(input.query);
+    if (query !== '*' && !/[\p{L}\p{N}]/u.test(query)) {
       throw ctx.fail('invalid_query', 'The subject query needs a letter or number.', {
         field: 'query',
       });
     }
-    ctx.log.info(TOOL_NAME, { query: input.query, limit: input.limit });
+    ctx.log.info(TOOL_NAME, { query, limit: input.limit });
     const limit = pageLimitFor(ctx, TOOL_NAME, input.limit, MAX_HEADINGS_PER_CALL);
     const svc = getLcLinkedDataService();
     let result: Awaited<ReturnType<typeof svc.searchSubjects>>;
     try {
-      result = await svc.searchSubjects(input.query, limit, ctx, input.offset);
+      result = await svc.searchSubjects(query, limit, ctx, input.offset);
     } catch (err) {
       if (err instanceof McpError && err.code === JsonRpcErrorCode.Timeout) {
         throw ctx.fail('request_timed_out', err.message);
       }
       throw err;
     }
-    const { subjects, matchCount, nextOffset } = result;
+    const { subjects, matchCount, nextOffset, exactMatches, exactMatchesUnavailable } = result;
     const addNotice = noticeWriter(ctx);
 
-    ctx.enrich.echo(input.query);
+    ctx.enrich.echo(query);
     if (limit < input.limit) {
       ctx.enrich({ effectiveLimit: limit });
       addNotice(
         `Requested limit ${input.limit} exceeds the per-call cap of ${MAX_HEADINGS_PER_CALL} headings.`,
+      );
+    }
+    if (exactMatchesUnavailable) {
+      addNotice(
+        matchCount > 0
+          ? 'Exact-match and variant-label lookup could not be completed; exact_matches is omitted while the matching headings page is still returned.'
+          : 'Exact-match and variant-label lookup could not be completed; exact_matches is omitted.',
       );
     }
 
@@ -170,9 +204,15 @@ export const locSearchSubjects = tool(TOOL_NAME, {
     }
     if (matchCount === 0) {
       addNotice(
-        `No LCSH headings matched "${input.query}". Try broader or different terms. LCSH words headings in its own standardized form — for example, "World War, 1939-1945" rather than "World War II", and "Aerial photography" rather than "Photography, Aerial".`,
+        exactMatches !== undefined
+          ? `No LCSH headings matched "${query}" in subjects; see exact_matches for matching headings found with straight apostrophes.`
+          : `No LCSH headings matched "${query}". Try broader or different terms. LCSH words headings in its own standardized form — for example, "World War, 1939-1945" rather than "World War II", and "Aerial photography" rather than "Photography, Aerial".`,
       );
-      return { subjects: [], total: 0 };
+      return {
+        subjects: [],
+        ...(exactMatches !== undefined && { exact_matches: exactMatches }),
+        total: 0,
+      };
     }
 
     if (nextOffset !== undefined) {
@@ -185,6 +225,7 @@ export const locSearchSubjects = tool(TOOL_NAME, {
 
     return {
       subjects,
+      ...(exactMatches !== undefined && { exact_matches: exactMatches }),
       total: subjects.length,
       ...(nextOffset !== undefined && { next_offset: nextOffset }),
     };
@@ -194,6 +235,13 @@ export const locSearchSubjects = tool(TOOL_NAME, {
     const lines: string[] = [];
     lines.push(`**${result.total} subject heading(s) found**`);
     if (result.next_offset !== undefined) lines.push(`Next offset: ${result.next_offset}`);
+    if (result.exact_matches?.length) {
+      lines.push('\n**Exact matches:**');
+      for (const m of result.exact_matches) {
+        const via = m.matched_variant ? ` (matched variant: ${inlineText(m.matched_variant)})` : '';
+        lines.push(`- ${inlineText(m.label)}${via} — ${m.uri}`);
+      }
+    }
     // Labels are id.loc.gov's raw text, escaped for the heading; the URI renders as sent.
     for (const s of result.subjects) {
       lines.push(`\n## ${inlineText(s.label)}`);

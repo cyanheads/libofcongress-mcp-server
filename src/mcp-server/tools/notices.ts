@@ -1,6 +1,7 @@
 /**
  * @fileoverview Response notices shared by the LOC tools — a writer that keeps every notice one
- * response raises, and the disclosure for a `limit` served at the per-call page-size cap.
+ * response raises, and the shared disclosures for a capped `limit`, a clamped BCE `date_start`, and
+ * a partial search response.
  * @module mcp-server/tools/notices
  */
 
@@ -45,4 +46,21 @@ export function pageSizeClampNotice(
   return hasNext
     ? `${clamp} Request page ${page + 1} with limit ${cap} for the next results.`
     : clamp;
+}
+
+/** Discloses a negative `date_start` (BCE) sent to LOC as `0000`. */
+export function bceStartClampNotice(dateStart: number | string): string {
+  return `date_start (${dateStart}) is before year 0; the Library of Congress cannot filter BCE years, so the range start was sent as 0000.`;
+}
+
+/**
+ * Discloses a partial LOC response (`options.is_partial === true`): counts are lower bounds, rows
+ * may be missing, and `has_next: false` does not prove the end. Notes facet impact when requested.
+ */
+export function partialResultsNotice(includeFacets = false): string {
+  const base =
+    'This response is partial because part of the Library of Congress index did not finish in time: total and pages are lower bounds, rows may be missing,';
+  return includeFacets
+    ? `${base} has_next: false does not prove the end of the results, returned facet counts may be low, and any facet list LOC omitted is absent.`
+    : `${base} and has_next: false does not prove the end of the results.`;
 }

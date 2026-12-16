@@ -120,4 +120,113 @@ describe('resolveDateRange', () => {
       vi.useRealTimers();
     }
   });
+
+  // Characterization: boundary years within 0–9999 stay unpadded with no clamp flag.
+  it.each([
+    [yearBound(0), yearBound(0), '0/0'],
+    [yearBound(0), undefined, '0/2026'],
+    [undefined, yearBound(0), '0000/0'],
+    [yearBound(0), yearBound(100), '0/100'],
+    [yearBound(100), yearBound(500), '100/500'],
+    [yearBound(999), yearBound(1000), '999/1000'],
+    [yearBound(9999), yearBound(9999), '9999/9999'],
+    [bound('0000'), yearBound(1942), '0000/1942'],
+  ])('keeps in-range boundary %j to %j unpadded and unclamped as %s', (start, end, dates) => {
+    const resolved = resolveDateRange(start, end, 2026);
+    expect(resolved).toEqual({ ok: true, dates });
+    expect(resolved).not.toHaveProperty('clampedStart');
+  });
+
+  it('rejects 100 to 0 as inverted and lone 9999 as later than current year without problem tag', () => {
+    expect(resolveDateRange(yearBound(100), yearBound(0), 2026)).toEqual({
+      ok: false,
+      message: 'date_start (100) is later than date_end (0).',
+      data: { field: 'date_start', date_start: 100, date_end: 0 },
+    });
+    expect(resolveDateRange(yearBound(9999), undefined, 2026)).toEqual({
+      ok: false,
+      message:
+        'date_start (9999) is later than the current year (2026), so the open-ended range it starts can match nothing.',
+      data: { field: 'date_start', date_start: 9999, current_year: 2026 },
+    });
+  });
+
+  // #115: integer year bounds 0–9999 checked before dayKey(), inversion, and current-year checks.
+  it.each([
+    ['date_start > 9999 lone', yearBound(10_000), undefined, 'date_start', 10_000],
+    ['date_start 8-digit pair', yearBound(19420101), yearBound(19421231), 'date_start', 19420101],
+    ['both > 9999 (start wins)', yearBound(10_000), yearBound(10_001), 'date_start', 10_000],
+    ['start > 9999 beats negative end', yearBound(10_000), yearBound(-50), 'date_start', 10_000],
+    [
+      'MAX_SAFE_INTEGER precision',
+      yearBound(Number.MAX_SAFE_INTEGER),
+      yearBound(Number.MAX_SAFE_INTEGER - 1),
+      'date_start',
+      Number.MAX_SAFE_INTEGER,
+    ],
+    ['date_end > 9999 lone', undefined, yearBound(10_000), 'date_end', 10_000],
+    ['date_end 8-digit', yearBound(1942), yearBound(19421231), 'date_end', 19421231],
+    [
+      'date_end > 9999 beats negative start',
+      yearBound(-100),
+      yearBound(19420101),
+      'date_end',
+      19420101,
+    ],
+  ] as const)('rejects %s as year_above_max (#115)', (_label, start, end, field, value) => {
+    const resolved = resolveDateRange(start, end, 2026);
+    expect(resolved).toMatchObject({
+      ok: false,
+      problem: 'year_above_max',
+      data: { field, [field]: value },
+    });
+    if (!resolved.ok) {
+      expect(resolved.message).toContain(field);
+      expect(resolved.message).toContain(String(value));
+    }
+  });
+
+  it.each([
+    ['BCE pair', yearBound(-100), yearBound(-50), -50],
+    ['inverted BCE pair', yearBound(-100), yearBound(-200), -200],
+    ['lone negative end', undefined, yearBound(-50), -50],
+    ['zero start with -1 end', yearBound(0), yearBound(-1), -1],
+    [
+      'MIN_SAFE_INTEGER end',
+      undefined,
+      yearBound(Number.MIN_SAFE_INTEGER),
+      Number.MIN_SAFE_INTEGER,
+    ],
+  ] as const)(
+    'rejects %s as end_before_zero naming date_end (#115)',
+    (_label, start, end, value) => {
+      const resolved = resolveDateRange(start, end, 2026);
+      expect(resolved).toMatchObject({
+        ok: false,
+        problem: 'end_before_zero',
+        data: { field: 'date_end', date_end: value },
+      });
+      if (!resolved.ok) {
+        expect(resolved.message).toContain('date_end');
+        expect(resolved.message).toContain('BCE');
+      }
+    },
+  );
+
+  it.each([
+    [yearBound(-100), yearBound(1942), '0000/1942'],
+    [yearBound(-100), yearBound(0), '0000/0'],
+    [yearBound(-100), yearBound(100), '0000/100'],
+    [yearBound(-1), yearBound(9999), '0000/9999'],
+    [yearBound(-100), undefined, '0000/2026'],
+    [yearBound(-100), bound('1912-04-16'), '0000/1912-04-16'],
+    [yearBound(-100), bound('0000-01-01'), '0000/0000-01-01'],
+    [yearBound(Number.MIN_SAFE_INTEGER), yearBound(0), '0000/0'],
+  ])('clamps negative start %j with end %j to %s (#115)', (start, end, dates) => {
+    expect(resolveDateRange(start, end, 2026)).toEqual({
+      ok: true,
+      dates,
+      clampedStart: true,
+    });
+  });
 });

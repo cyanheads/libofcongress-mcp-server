@@ -12,11 +12,13 @@ import {
   BELL_CARD_TEI,
   CALIFORNIA_GOLD_ABALONE_TEI,
   CORNING_DRAFT_TEI_EXCERPT,
+  CRHP_DIXON_TEI_EXCERPT,
   FIRST_INAUGURAL_TEI_EXCERPT,
   GETTYSBURG_NICOLAY_TEI,
   MANUSCRIPT_PAGE_3_TEXT,
   RARE_BOOK_LICENSE_TEI,
   RARE_BOOK_PAMPHLET_TEI_EXCERPT,
+  VHP_ALEXANDER_TEI_EXCERPT,
 } from '../fixtures/loc-pages.js';
 import { cpuScaling, LARGE_INPUT, SMALL_INPUT } from '../helpers/cpu-scaling.js';
 
@@ -166,6 +168,29 @@ describe('teiReadingText on captured transcriptions', () => {
       ].join('\n\n'),
     );
   });
+
+  it('reads a captured CRHP oral-history <tei2> transcript and drops interior <pageinfo> (#113)', () => {
+    expect(teiReadingText(CRHP_DIXON_TEI_EXCERPT)).toBe(
+      [
+        'Civil Rights History Project',
+        'Smithsonian Institution\u2019s National Museum of African American History & Culture',
+        'Interviewee: Mr. Elmer Dixon',
+        'DC: Okay! So, I wanted to thank you very much, again, for meeting with me today\u2014',
+      ].join('\n\n'),
+    );
+  });
+
+  it('reads a captured VHP oral-history <TEI.2> transcript with <div1>, <div2>, and <speaker> (#113)', () => {
+    expect(teiReadingText(VHP_ALEXANDER_TEI_EXCERPT)).toBe(
+      [
+        'Interview with Mark Stephen Alexander, Sr. [8/10/2012]',
+        'Stephen J. McHugh',
+        'Good morning. Today is August 10th, 2012. My name is Steve McHugh.',
+        'Mark Stephen Alexander, Sr.',
+        'Mark Stephen Alexander. [address redacted].',
+      ].join('\n\n'),
+    );
+  });
 });
 
 describe('teiReadingText element handling', () => {
@@ -223,6 +248,33 @@ describe('teiReadingText element handling', () => {
       'breaks a paragraph at <p>, <div>, and <head>',
       doc('<div><head>Title</head><p>One</p><p>Two</p></div><div>Three</div>'),
       'Title\n\nOne\n\nTwo\n\nThree',
+    ],
+    [
+      'breaks a paragraph on open and close of <div1> through <div7> (#113)',
+      doc(
+        '<div1>One<div2>Two<div3>Three<div4>Four<div5>Five<div6>Six<div7>Seven</div7>After7</div6></div5></div4></div3></div2>After2</div1>',
+      ),
+      'One\n\nTwo\n\nThree\n\nFour\n\nFive\n\nSix\n\nSeven\n\nAfter7\n\nAfter2',
+    ],
+    [
+      'breaks a line on <speaker> open and close with inline text (#113)',
+      doc('<sp><speaker>Alice</speaker> Hello</sp><sp><speaker>Bob</speaker> Hi</sp>'),
+      'Alice\nHello\nBob\nHi',
+    ],
+    [
+      'keeps paragraph break when <speaker> follows and precedes <p> (#113)',
+      doc('<p>Intro</p><sp><speaker>Alice</speaker><p>Hello</p></sp>'),
+      'Intro\n\nAlice\n\nHello',
+    ],
+    [
+      'ignores <speaker> inside a dropped element (#113)',
+      doc('<p>Before</p><illus><speaker>Ghost</speaker></illus><p>After</p>'),
+      'Before\n\nAfter',
+    ],
+    [
+      'accepts lowercase <tei.2> root and keeps apparatus when <text> omits type (#113)',
+      '<tei.2><teiHeader><title>Ignored</title></teiHeader><text><body><p>Body</p></body></text></tei.2>',
+      'Body',
     ],
     [
       'collapses each whitespace run to one space, trimmed at breaks',
@@ -308,6 +360,8 @@ describe('teiReadingText on a body that is not a transcription', () => {
     ['plain text', 'Maury, Betty Herndon (Maury) 1835-1903.\n'],
     ["a text service's JSON", MANUSCRIPT_PAGE_3_TEXT],
     ['a TEI P5 root', '<TEI><text><body><p>x</p></body></text></TEI>'],
+    ['a lowercase TEI P5 root', '<tei><text><body><p>x</p></body></text></tei>'],
+    ['a self-closing TEI.2 root', '<TEI.2/>'],
     ['an ALTO file', '<?xml version="1.0"?><alto><Layout><String CONTENT="x"/></Layout></alto>'],
     ['an HTML page', '<html><body><p>x</p></body></html>'],
     ['a tei2 root with no body', '<tei2><text><p>x</p></text></tei2>'],
