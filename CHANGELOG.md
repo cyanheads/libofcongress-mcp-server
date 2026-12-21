@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.6.5](changelog/0.6.x/0.6.5.md) — 2026-12-20
+
+Search newspapers by Library of Congress Control Number and see when manuscript transcriptions omit canceled wording or editorial notes.
+
 ## [0.6.4](changelog/0.6.x/0.6.4.md) — 2026-12-16
 
 Flag partial LOC search responses, read oral-history TEI transcripts, surface exact and variant subject matches, and add newspaper filters and item metadata fields.
