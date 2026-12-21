@@ -20,7 +20,8 @@ import {
   resolveDateRange,
 } from '@/services/loc-api/date-range.js';
 import { getLocApiService, LOC_MAX_PAGE_SIZE } from '@/services/loc-api/loc-api-service.js';
-import { foldDoubleQuotes } from '@/services/loc-api/loc-text.js';
+import { foldDoubleQuotes, trimFacetEdges } from '@/services/loc-api/loc-text.js';
+import { normalizeLccn } from '@/services/loc-api/loc-urls.js';
 import { limitExceeded, pageLimitFor } from '@/services/page-limit.js';
 
 /** One date-range bound: a year, a date string, or blank (unset) as form-based clients send it. */
@@ -72,7 +73,7 @@ const TOOL_NAME = 'libofcongress_search_newspapers';
 export const locSearchNewspapers = tool(TOOL_NAME, {
   title: 'Search Historical Newspapers',
   description:
-    "Search historical newspaper pages in the Chronicling America corpus. Returns matching pages with the opening of each page's OCR text (~500 characters), publication title, date, indexed states, cities, counties, languages, ethnic press labels, and the page URL needed for libofcongress_get_newspaper_page. Filters by keyword, date range, indexed state/province, city, county, newspaper title, language, and ethnic press. The excerpt is the page's first lines, not the text around the match: to read where the query occurs, call libofcongress_get_newspaper_page with the returned url field and this query as its match. Pass next_match_offset as match_offset to continue through passages. Omit match for the full page text. OCR quality varies: 19th-century and degraded materials may contain fragmented or garbled text. To discover the values the filters accept for a search, set include_facets to get its top newspaper_title_facets, state_facets, city_facets, county_facets, language_facets, and ethnic_press_facets.",
+    'Search historical newspaper pages in the Chronicling America corpus. Use "*" to browse within filters without a keyword. Returns matching pages with the opening of each page\'s OCR text (~500 characters), publication title, LCCN when available, date, indexed states, cities, counties, languages, ethnic press labels, and the page URL needed for libofcongress_get_newspaper_page. Filters by keyword, date range, indexed state/province, city, county, newspaper title, Library of Congress Control Number (lccn), language, and ethnic press. The excerpt is the page\'s first lines, not the text around the match. To find passages, call libofcongress_get_newspaper_page with the returned url field and a search term as match. Pass next_match_offset as match_offset to continue through passages. Omit match for the full page text when browsing. A match of "*" finds a literal asterisk. OCR quality varies: 19th-century and degraded materials may contain fragmented or garbled text. To discover values for the six filters with facet lists, set include_facets to get its top newspaper_title_facets, state_facets, city_facets, county_facets, language_facets, and ethnic_press_facets.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   inputAliases: {
     q: 'query',
@@ -89,7 +90,7 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
       .trim()
       .min(1)
       .describe(
-        'Keyword search across OCR text and newspaper metadata. Typographic double quotes (e.g., curly quotes, guillemets) are folded to ASCII `"` for phrase searches; apostrophes and dashes stay as given.',
+        'Keyword search across OCR text and newspaper metadata. Use "*" to browse within filters without a keyword. Typographic double quotes (e.g., curly quotes, guillemets) are folded to ASCII `"` for phrase searches; apostrophes and dashes stay as given.',
       ),
     date_start: dateBoundInput
       .optional()
@@ -130,6 +131,12 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
       .optional()
       .describe(
         'Filter to one newspaper. Pass the newspaper_title value of a libofcongress_search_newspapers result exactly (case-insensitive), e.g., "new-york tribune (new york [n.y.]) 1866-1924" — the full catalog title with place and run. A shortened title such as "New-York Tribune" matches nothing. newspaper_title_facets (include_facets) lists the top titles for a search in this form.',
+      ),
+    lccn: z
+      .string()
+      .optional()
+      .describe(
+        'Library of Congress Control Number for a newspaper. Copy lccn from a newspaper result, or enter a number such as "SN 88-085488" or "2018212596". Spaces and letter case are ignored. All filters must match, including newspaper_title when given.',
       ),
     language: z
       .string()
@@ -172,14 +179,14 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
             url: z
               .string()
               .describe(
-                'LOC resource URL for this page — pass to libofcongress_get_newspaper_page for its full OCR text, or with the query as match for the passages around it.',
+                'LOC resource URL for this page — pass to libofcongress_get_newspaper_page for its full OCR text, or supply a search term as match for passages. Omit match when browsing.',
               ),
             title: z.string().describe('Page or issue title.'),
             description: z
               .string()
               .optional()
               .describe(
-                "Opening of the page's OCR text (~500 chars): the page's first lines, not the text around the match. Pass the query as match to libofcongress_get_newspaper_page for the passages around it.",
+                "Opening of the page's OCR text (~500 chars): the page's first lines, not the text around the match. Pass a search term as match to libofcongress_get_newspaper_page for passages. Omit match when browsing.",
               ),
             date: z.string().optional().describe('Issue publication date.'),
             states: z
@@ -205,6 +212,12 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
               .optional()
               .describe(
                 'The newspaper\'s full catalog title with place and run (e.g., "the seattle star (seattle, wash.) 1899-1947"). Pass it unchanged as newspaper_title to search only this paper.',
+              ),
+            lccn: z
+              .string()
+              .optional()
+              .describe(
+                'First Library of Congress Control Number listed for this newspaper. Use as lccn to search the same paper. Absent when LOC gives none.',
               ),
             languages: z
               .array(z.string())
@@ -257,12 +270,8 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
       .describe('Applied LOC result order, including empty and out-of-range pages.'),
     effectiveQuery: z
       .string()
-      .describe(
-        'The keyword query as submitted to the Chronicling America API, after trimming and folding typographic double quotes to ASCII `"`.',
-      ),
-    totalCount: z
-      .number()
-      .describe('Total matching newspaper pages — mirrors output.total for agent reasoning.'),
+      .describe('The query after trimming and folding typographic double quotes to ASCII `"`.'),
+    totalCount: z.number().describe('Total matching newspaper pages — mirrors total.'),
     effectiveLimit: z
       .number()
       .optional()
@@ -296,6 +305,14 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
       when: 'date_start or date_end is above 9999, date_end is below 0 (BCE), date_start is later than date_end, or date_start is given alone and is later than the current year.',
       recovery:
         'Use integer years from 0 to 9999 (or "YYYY", "YYYY-MM", or "YYYY-MM-DD" strings; put BCE periods in query), put the earlier date in date_start and the later one in date_end, and keep a date_start given alone no later than the current year. Omit a bound to leave that side of the range open.',
+    },
+    {
+      reason: 'invalid_lccn',
+      code: JsonRpcErrorCode.ValidationError,
+      retryable: false,
+      when: 'The supplied lccn is blank or has an invalid prefix, year or serial.',
+      recovery:
+        'Use a newspaper LCCN such as sn88085488. Enter up to three letters before eight digits or up to two before ten. A hyphen after the two- or four-digit year can precede a serial of one to six digits. Omit lccn to search all papers.',
     },
     {
       reason: 'invalid_filter_value',
@@ -401,6 +418,12 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
     const ethnicPress = input.ethnic_press?.trim() || undefined;
 
     const effectiveLimit = pageLimitFor(ctx, TOOL_NAME, input.limit, LOC_MAX_PAGE_SIZE);
+    const lccn = input.lccn === undefined ? undefined : normalizeLccn(input.lccn);
+    if (input.lccn !== undefined && lccn === undefined) {
+      throw ctx.fail('invalid_lccn', 'Expected a Library of Congress Control Number in lccn.', {
+        field: 'lccn',
+      });
+    }
     const svc = getLocApiService();
     let result: Awaited<ReturnType<typeof svc.searchNewspapers>>;
     try {
@@ -413,6 +436,7 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
           ...(city !== undefined && { city }),
           ...(county !== undefined && { county }),
           ...(newspaperTitle !== undefined && { newspaperTitle }),
+          ...(lccn !== undefined && { lccn }),
           ...(language !== undefined && { language }),
           ...(ethnicPress !== undefined && { ethnicPress }),
           includeFacets: input.include_facets,
@@ -470,22 +494,24 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
     }
 
     if (result.items.length === 0) {
+      const appliedCounty = county && trimFacetEdges(county);
       const scope =
-        (state ? ` in state "${state}"` : '') +
-        (city ? ` in city "${city}"` : '') +
-        (county ? ` in county "${county}"` : '') +
+        (state ? ` in state "${trimFacetEdges(state)}"` : '') +
+        (city ? ` in city "${trimFacetEdges(city)}"` : '') +
+        (appliedCounty ? ` in county "${appliedCounty}"` : '') +
         (bounds.date_start !== undefined || bounds.date_end !== undefined
           ? ` in dates ${input.date_start ?? ''}–${input.date_end ?? ''}`
           : '') +
-        (newspaperTitle ? ` with newspaper_title "${newspaperTitle}"` : '') +
-        (language ? ` in language "${language}"` : '') +
-        (ethnicPress ? ` with ethnic_press "${ethnicPress}"` : '');
+        (newspaperTitle ? ` with newspaper_title "${trimFacetEdges(newspaperTitle)}"` : '') +
+        (lccn ? ` with lccn "${lccn}"` : '') +
+        (language ? ` in language "${trimFacetEdges(language)}"` : '') +
+        (ethnicPress ? ` with ethnic_press "${trimFacetEdges(ethnicPress)}"` : '');
       // pages === 0 is the service's sentinel for a page LOC would not serve (a 404, or a 400
       // past the retrieval ceiling).
       if (pages === 0 && page > 1) {
         addNotice(
           ceilingReached
-            ? `Page ${page} is past LOC's ~100,000-item retrieval ceiling for query "${query}" — Chronicling America serves nothing that deep, however few pages match. Re-run with page 1 to see the real total and page count; if the target pages lie past the first 100,000, narrow the search with a date range (date_start/date_end) or state.`
+            ? `Page ${page} is past LOC's ~100,000-item retrieval ceiling for query "${query}"${scope} — Chronicling America serves nothing that deep, however few pages match. Re-run with page 1 to see the real total and page count; if the target pages lie past the first 100,000, narrow the search with a date range (date_start/date_end) or state.`
             : `Page ${page} is out of range for "${query}"${scope}. Re-run with page 1 to see the total match count and page count, then request a page within that range.`,
         );
         ctx.enrich.total(0);
@@ -496,7 +522,7 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
       const titleHint = newspaperTitle
         ? ` newspaper_title matches only a newspaper's full catalog title, exactly as the newspaper_title field of a libofcongress_search_newspapers result gives it (e.g., "new-york tribune (new york [n.y.]) 1866-1924"); a shortened title matches nothing. Search without newspaper_title and copy the value from a result.`
         : '';
-      const countyAlt = county ? alternateCountyForm(county) : undefined;
+      const countyAlt = appliedCounty && alternateCountyForm(appliedCounty);
       const countyHint = countyAlt
         ? ` LOC indexes some counties both with and without "county" — try "${countyAlt}".`
         : '';
@@ -516,6 +542,7 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
         ...(state ? ['removing the state filter'] : []),
         ...(city ? ['removing the city filter'] : []),
         ...(county ? ['removing the county filter'] : []),
+        ...(lccn ? ['removing the lccn filter'] : []),
         ...(language ? ['removing the language filter'] : []),
         ...(ethnicPress ? ['removing the ethnic_press filter'] : []),
         'using different keywords',
@@ -574,6 +601,7 @@ export const locSearchNewspapers = tool(TOOL_NAME, {
     for (const item of result.items) {
       lines.push(`\n## ${inlineText(item.title)}`);
       if (item.newspaper_title) lines.push(`**Publication:** ${inlineText(item.newspaper_title)}`);
+      if (item.lccn) lines.push(`**LCCN:** ${inlineText(item.lccn)}`);
       if (item.date) lines.push(`**Date:** ${inlineText(item.date)}`);
       if (item.states) lines.push(`**States:** ${item.states.map(inlineText).join(', ')}`);
       if (item.cities) lines.push(`**Cities:** ${item.cities.map(inlineText).join(', ')}`);

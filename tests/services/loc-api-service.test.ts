@@ -4426,6 +4426,7 @@ describe('LocApiService.getNewspaperPage', () => {
         expect(page1).toMatchObject({
           page_url: GETTYSBURG_PAGE_URL,
           item_id: 'mal4356500',
+          omissions: { source: GETTYSBURG_FILE, canceled: true, editorial: true },
           sequence: 1,
           segment_count: 4,
           ocr_available: true,

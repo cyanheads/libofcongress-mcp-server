@@ -30,7 +30,7 @@ const printed = (body: string) => doc(body).replace('type="manuscript"', 'type="
 
 describe('teiReadingText on captured transcriptions', () => {
   it('reads the Gettysburg Address (Nicolay copy) without its editors’ notes, footnote numerals, or canceled wording', () => {
-    expect(teiReadingText(GETTYSBURG_NICOLAY_TEI)).toBe(
+    expect(teiReadingText(GETTYSBURG_NICOLAY_TEI)?.text).toBe(
       [
         'Abraham Lincoln, Draft of Gettysburg Address, Nicolay Copy, [November 1863]',
         '[Page one]',
@@ -46,7 +46,7 @@ describe('teiReadingText on captured transcriptions', () => {
   });
 
   it('keeps the Bell card’s handwritten note and its <lb/> lines, behind a commented-out DOCTYPE', () => {
-    expect(teiReadingText(BELL_CARD_TEI)).toBe(
+    expect(teiReadingText(BELL_CARD_TEI)?.text).toBe(
       [
         '1875\n1st',
         "“These letters to Mrs. A. Melville Bell were found in an old Japanese desk where they had apparently been kept by themselves. They cover all the years of my acquaintance with my husband's mother, and form a record of his life and mine.",
@@ -60,7 +60,7 @@ describe('teiReadingText on captured transcriptions', () => {
   });
 
   it('keeps each <lb/> line of a California Gold song separate, with no page numbers or illustration', () => {
-    expect(teiReadingText(CALIFORNIA_GOLD_ABALONE_TEI)).toBe(
+    expect(teiReadingText(CALIFORNIA_GOLD_ABALONE_TEI)?.text).toBe(
       [
         [
           'Abalone',
@@ -95,7 +95,7 @@ describe('teiReadingText on captured transcriptions', () => {
   });
 
   it('leaves out the Corning draft’s canceled “soon followed” and every editors’ note', () => {
-    const text = teiReadingText(CORNING_DRAFT_TEI_EXCERPT) ?? '';
+    const text = teiReadingText(CORNING_DRAFT_TEI_EXCERPT)?.text ?? '';
     expect(text).toContain(
       'The rebellion, thus began soon ran into the present civil war; ; and, in certain respects, it began on very unequal terms between the parties— The insurgents had been preparing for it more than thirty years, while the government had taken no steps to resist them. The former',
     );
@@ -119,7 +119,7 @@ describe('teiReadingText on captured transcriptions', () => {
   });
 
   it('leaves out canceled wording that holds emphasized words, and keeps the emphasized words elsewhere', () => {
-    expect(teiReadingText(FIRST_INAUGURAL_TEI_EXCERPT)).toBe(
+    expect(teiReadingText(FIRST_INAUGURAL_TEI_EXCERPT)?.text).toBe(
       [
         'My countrymen, one and all, think calmly and well, upon this whole subject. Nothing valuable can be lost by taking time. If there be an object to hurry any of you, in hot haste, to a step which you would never take deliberately, that object will be frustrated by taking time; but no good object can be frustrated by it. Such of you as are now dissatisfied, still have the old Constitution unimpaired, and, on the sensitive point, the laws of your own framing under it; while the new administration will have no immediate power, if it would, to change either. If it were admitted that you who are dissatisfied, hold the right side in the dispute, there still is no single good reason for precipitate action. Intelligence, patriotism, Christianity, and a firm reliance on Him, who has never yet forsaken this favored land, are still competent to adjust, in the best way, all our present difficulty.',
         'In your hands, my dissatisfied fellow countrymen, and not in mine, is the momentous issue of civil war. The government will not assail you. You can have no conflict, without being yourselves the aggressors. You have no oath registered in Heaven to destroy the government, while I shall have the most solemn one to “preserve, protect and defend” it.',
@@ -128,7 +128,7 @@ describe('teiReadingText on captured transcriptions', () => {
   });
 
   it('reads a printed license form: its superscript, its <hsep/> gap as a space, its handwritten note, and nothing for an <omit/>', () => {
-    expect(teiReadingText(RARE_BOOK_LICENSE_TEI)).toBe(
+    expect(teiReadingText(RARE_BOOK_LICENSE_TEI)?.text).toBe(
       [
         'ETAT DE LA LOUISIANE.',
         "Cité et Paroisse d'Orléans.",
@@ -144,7 +144,7 @@ describe('teiReadingText on captured transcriptions', () => {
   });
 
   it('keeps a printed pamphlet’s footnote mark, its printed footnote, and its display type, which a manuscript would drop', () => {
-    expect(teiReadingText(RARE_BOOK_PAMPHLET_TEI_EXCERPT)).toBe(
+    expect(teiReadingText(RARE_BOOK_PAMPHLET_TEI_EXCERPT)?.text).toBe(
       [
         'LETTER FROM HON. SALMON P. CHASE, CHIEF JUSTICE OF THE UNITED STATES.',
         'Wakefield, R. I., Aug. 16, 1865.',
@@ -170,7 +170,7 @@ describe('teiReadingText on captured transcriptions', () => {
   });
 
   it('reads a captured CRHP oral-history <tei2> transcript and drops interior <pageinfo> (#113)', () => {
-    expect(teiReadingText(CRHP_DIXON_TEI_EXCERPT)).toBe(
+    expect(teiReadingText(CRHP_DIXON_TEI_EXCERPT)?.text).toBe(
       [
         'Civil Rights History Project',
         'Smithsonian Institution\u2019s National Museum of African American History & Culture',
@@ -181,7 +181,7 @@ describe('teiReadingText on captured transcriptions', () => {
   });
 
   it('reads a captured VHP oral-history <TEI.2> transcript with <div1>, <div2>, and <speaker> (#113)', () => {
-    expect(teiReadingText(VHP_ALEXANDER_TEI_EXCERPT)).toBe(
+    expect(teiReadingText(VHP_ALEXANDER_TEI_EXCERPT)?.text).toBe(
       [
         'Interview with Mark Stephen Alexander, Sr. [8/10/2012]',
         'Stephen J. McHugh',
@@ -190,6 +190,19 @@ describe('teiReadingText on captured transcriptions', () => {
         'Mark Stephen Alexander. [address redacted].',
       ].join('\n\n'),
     );
+  });
+});
+
+describe('manuscript omissions (#124)', () => {
+  it.each([
+    ['<note anchor.ids="a"><p><hi rend="other">inside</hi></p></note>', false, true],
+    ['<hi rend="other"><b><![CDATA[old]]></b></hi>', true, false],
+    ['<hi rend="other"><anchor>2</anchor>&nbsp;&#10;</hi><note anchor.ids="a"/>', false, false],
+    ['<illus><hi rend="other">hidden</hi></illus><anchor>1</anchor>', false, false],
+    ['<pageinfo><note anchor.ids="a">hidden</note></pageinfo>', false, false],
+    ['<note anchor.ids="a"><p> </p></note><hi rend="other"/>', false, false],
+  ] as const)('classifies %s by the outer omission', (body, canceled, editorial) => {
+    expect(teiReadingText(doc(body))).toEqual({ text: '', canceled, editorial });
   });
 });
 
@@ -338,19 +351,19 @@ describe('teiReadingText element handling', () => {
     ],
     ['reads an empty body as empty text', doc(''), ''],
   ])('%s', (_name, xml, text) => {
-    expect(teiReadingText(xml)).toBe(text);
+    expect(teiReadingText(xml)?.text).toBe(text);
   });
 
   it('skips a DOCTYPE and its internal subset, resolving no entity it declares', () => {
     const xml =
       '<?xml version="1.0"?><!DOCTYPE tei2 SYSTEM "ammem2.dtd" [<!ENTITY % images SYSTEM "x_upd.ent"> %images; <!ENTITY sig "SIGNED">]><tei2><text><body><p>Text &sig;</p></body></text></tei2>';
-    expect(teiReadingText(xml)).toBe('Text &sig;');
+    expect(teiReadingText(xml)?.text).toBe('Text &sig;');
   });
 
   it('reads only <body>, not text elsewhere under the root', () => {
     const xml =
       '<tei2><text><front><p>Front</p></front><body><p>Body</p></body><back><p>Back</p></back></text></tei2>';
-    expect(teiReadingText(xml)).toBe('Body');
+    expect(teiReadingText(xml)?.text).toBe('Body');
   });
 });
 
@@ -416,6 +429,10 @@ describe('teiReadingText scan time stays linear in the input (5k → 320k charac
       (n) => filled(`</p>${BODY}<p>`, n).replace('<text>', '<text type="manuscript">'),
     ],
     ['a real printed pamphlet body repeated', (n) => filled(`</p>${PRINTED_BODY}<p>`, n)],
+    [
+      'omitted whitespace and references',
+      (n) => doc(`<hi rend="other">${'&#32;\r\n'.repeat(n / 7)}x</hi>`),
+    ],
     ['an unclosed note opener', (n) => `${PREFIX}<note anchor.ids="${'x'.repeat(n)}`],
     ['a start tag repeated with no closer', (n) => filled('<note>', n)],
     [

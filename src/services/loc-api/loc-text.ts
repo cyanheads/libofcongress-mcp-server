@@ -44,6 +44,19 @@ const TYPOGRAPHIC_FOLD = new Map<string, string>([
 const EXCLUSION_DASH = new RegExp(String.raw`(?:^|(?<=\s))[${DASH_CHARS}](?=[\p{L}\p{N}])`, 'gu');
 
 /**
+ * Remove whitespace and empty segments at both edges of one facet value. The service rejects
+ * empty results and interior pipes.
+ */
+export function trimFacetEdges(value: string): string {
+  const isEdge = (char: string | undefined) => char === '|' || char?.trim() === '';
+  let start = 0;
+  let end = value.length;
+  while (start < end && isEdge(value[start])) start += 1;
+  while (end > start && isEdge(value[end - 1])) end -= 1;
+  return value.slice(start, end);
+}
+
+/**
  * Fold typographic double quotes (U+201C, U+201D, U+201E, U+201F, U+00AB, U+00BB, U+FF02) to ASCII
  * `"` (1 UTF-16 code unit → 1 UTF-16 code unit). Idempotent.
  */

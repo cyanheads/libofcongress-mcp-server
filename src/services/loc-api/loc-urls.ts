@@ -60,13 +60,25 @@ const LOC_RESOURCE_ORIGIN = 'https://www.loc.gov';
 export function lccnFromPermalink(raw: string): string | undefined {
   const written = LCCN_PERMALINK.exec(raw.trim())?.[1];
   if (written === undefined) return;
-  const [prefix = '', serial, ...extra] = written
-    .replaceAll('%20', '')
-    .replaceAll(' ', '')
-    .split('-');
-  if (extra.length > 0 || (serial !== undefined && !LCCN_SERIAL.test(serial))) return;
-  const lccn = serial === undefined ? prefix : `${prefix}${serial.padStart(6, '0')}`;
-  return NORMALIZED_LCCN.test(lccn) ? lccn : undefined;
+  const lccn = compactLccn(written.replaceAll('%20', ''));
+  return lccn && NORMALIZED_LCCN.test(lccn) ? lccn : undefined;
+}
+
+/** Remove spaces and expand a printed serial before checking the identifier's prefix and year. */
+function compactLccn(raw: string): string | undefined {
+  const value = raw.replaceAll(' ', '');
+  const hyphen = value.indexOf('-');
+  if (hyphen === -1) return value;
+  const serial = value.slice(hyphen + 1);
+  if (!LCCN_SERIAL.test(serial)) return;
+  return `${value.slice(0, hyphen)}${serial.padStart(6, '0')}`;
+}
+
+/** LOC allows three prefix letters only for two-digit years. Permalinks retain their wider grammar. */
+export function normalizeLccn(raw: string): string | undefined {
+  const lccn = compactLccn(raw);
+  if (!lccn || !/^(?:[A-Za-z]{0,3}\d{8}|[A-Za-z]{0,2}\d{10})$/.test(lccn)) return;
+  return lccn.toLowerCase();
 }
 
 /**

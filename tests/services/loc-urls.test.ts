@@ -8,7 +8,7 @@ import { config } from '@cyanheads/mcp-ts-core/config';
 import { createInMemoryStorage, createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getLocApiService, initLocApiService } from '@/services/loc-api/loc-api-service.js';
-import { normalizeItemId, normalizePageUrl } from '@/services/loc-api/loc-urls.js';
+import { normalizeItemId, normalizeLccn, normalizePageUrl } from '@/services/loc-api/loc-urls.js';
 import {
   AUDIO_ITEM_JUKEBOX_68453,
   BASEBALL_CARD_ITEM_2008676581,
@@ -20,12 +20,46 @@ import {
 } from '../fixtures/loc-items.js';
 import { cpuScaling, repeatTo } from '../helpers/cpu-scaling.js';
 
+describe('normalizeLccn', () => {
+  it.each([
+    ['SN88085488', 'sn88085488'],
+    ['sn 88-85488', 'sn88085488'],
+    ['sn88085488', 'sn88085488'],
+    [' 02-7458 ', '02007458'],
+    ['UnK 82-1', 'unk82000001'],
+    ['AB2001-000002', 'ab2001000002'],
+    ['2018212596', '2018212596'],
+  ])('normalizes %j to %s', (raw, expected) => {
+    expect(normalizeLccn(raw)).toBe(expected);
+  });
+  it.each([
+    '',
+    ' ',
+    '!!',
+    'K88085488',
+    'sn%2088085488',
+    'sn88-',
+    'sn88--85488',
+    'sn88-1234567',
+    'sn88|085488',
+    'abc2018212596',
+    'abcd88085488',
+    'sn8808548',
+    'sn880854888',
+    'lccn.loc.gov/sn88085488',
+  ])('rejects %j', (raw) => {
+    expect(normalizeLccn(raw)).toBeUndefined();
+  });
+});
+
 describe('normalizeItemId', () => {
   it.each([
     ['2017760320', '2017760320'],
     ['2017760320/', '2017760320'],
     [' 2017760320 ', '2017760320'],
     ['afc9999005.23712', 'afc9999005.23712'],
+    ['lccn.loc.gov/abc2001-1', 'abc2001000001'],
+    ['sn88-85488', 'sn88-85488'],
     ['sn83030214/1912-04-16/ed-1', 'sn83030214/1912-04-16/ed-1'],
     [
       'prn-06-092/rare-jazz-recordings-uncovered/2006-04-14',

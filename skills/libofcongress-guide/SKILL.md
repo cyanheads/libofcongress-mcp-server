@@ -4,7 +4,7 @@ description: Follow collection, item, and page identifiers with libofcongress_* 
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.4"
+  version: "1.5"
 ---
 
 ## Scope
@@ -20,6 +20,7 @@ Use these tools for Library of Congress digital collections, Chronicling America
 | Page URL | `libofcongress_search_newspapers`, a newspaper row's `page_url` in `libofcongress_search_items`, or `pages[].page_url`, `text_matches[].page_url`, or an unpaged `has_transcription` resource's `url` in `libofcongress_get_item` | `libofcongress_get_newspaper_page`; do not construct page URLs |
 | Subject label | `libofcongress_search_subjects` (`subjects[].label`, plus `exact_matches[].label` and `matched_variant` for former headings or synonyms at `offset: 0`) | Subject-filter `libofcongress_search_items` with the label, not the authority URI |
 | Subject/location/contributor facet value | `subject_facets`, `location_facets`, and `contributor_facets` from `libofcongress_search_items` with `include_facets`; an item's `subject_terms` also supplies subject values, and a search row's or an item's `contributor_terms` supplies contributor values (an item's `contributors` carry dates and roles and match nothing) | Narrow the corresponding item search; a newspaper page or issue credits the institution that digitized it, not an author |
+| Newspaper LCCN | A newspaper search row or its page's `lccn`, when present | Use `lccn` in `libofcongress_search_newspapers` to follow the publication across issues. A book or manuscript page can carry its own catalog number |
 | Newspaper title, state, city, county, language, or ethnic press | The full `newspaper_title`, `states`, `cities`, `counties`, `languages`, or `ethnic_press` of a `libofcongress_search_newspapers` row, or `newspaper_title_facets`, `state_facets`, `city_facets`, `county_facets`, `language_facets`, and `ethnic_press_facets` with `include_facets` | Restrict another newspaper search to that value unchanged; `city` uses LOC spelling (`saint paul`, not `st. paul`), `county` is not rewritten (check with and without `"county"`), and `ethnic_press` is distinct from `language` |
 
 ## Gates
@@ -41,7 +42,9 @@ Discover candidates → resolve the returned item or page identifier → inspect
 
 Use `libofcongress_search_newspapers` with a bounded date range and ascending date order. Relevance order does not establish the earliest report. Read candidate passages with `libofcongress_get_newspaper_page`, then omit passage matching when the full page is needed. For a continued article, pass the page's `item_id` to `libofcongress_get_item` and choose the continuation from its page inventory.
 
-Pass the terms explicitly as `match`. The page reader ignores the query embedded in the URL. Matching is literal and case-insensitive, with whitespace normalized. Double quotes (ASCII or typographic) group a phrase, so `earthquake "san francisco"` finds either term. Typographic quotes, apostrophes, and dashes fold to ASCII during matching and `match` is NFC-normalized, while returned passages remain verbatim. Empty quotes alone (ASCII or typographic) fail with `invalid_match`.
+To browse a known paper, try `{"query":"*","lccn":"sn88085488","date_start":1908,"date_end":1909}` for the Pullman Herald. Omit `newspaper_title` unless you intend to require both filters. On the page read, omit `match` because `"*"` there searches for a literal asterisk.
+
+For a keyword search, pass the terms explicitly as `match`. The page reader ignores the query embedded in the URL. Matching is literal and case-insensitive, with whitespace normalized. Double quotes (ASCII or typographic) group a phrase, so `earthquake "san francisco"` finds either term. Typographic quotes, apostrophes, and dashes fold to ASCII during matching and `match` is NFC-normalized, while returned passages remain verbatim. Empty quotes alone (ASCII or typographic) fail with `invalid_match`.
 
 To read every passage, send `next_match_offset` back as `match_offset` with the same `page_url` and `match`. One passage can cover several hits. The first group favors rarer terms, so a later response can quote an earlier part of the page. Read the full text to reconstruct the article in order.
 
@@ -60,6 +63,8 @@ To find a name or phrase across a digitized book, pass it as `match` to `libofco
 To check a quotation or read beyond an item preview, use `libofcongress_get_newspaper_page` with that `page_url`, the same `match` and `match_offset: 0`. The page text can differ from the book index in spacing and punctuation. For a bare resource link, check the first-page notice and choose the intended page from the item inventory before citing it.
 
 For pages outside the search coverage, follow `next_page_offset` through the inventory. Read pages marked `has_text` with `libofcongress_get_newspaper_page`, despite its newspaper name. For a resource marked `has_transcription`, any page — or its resource `url` when it has no listed pages — can return the same document transcription, even if `has_text` is false. When `libofcongress_get_item` `match` skips a `has_transcription` resource, its skip notice names the `libofcongress_get_newspaper_page` URL to pass (`?sp=1` for multi-page, bare `url` for single-page or unpaged). If `text_scope` is `document`, read it once.
+
+When a notice identifies canceled wording or editorial notes, check the linked TEI transcription before quoting revisions or interpreting a miss. The notice covers the entire manuscript. The selected page can be unrelated to the omitted passage.
 
 If a listed page returns `page_not_found`, repeat the same item window with `include_files: true`. Look in that page’s `files` for a `.txt` download. `has_text` means LOC lists a text file even when the page link fails.
 

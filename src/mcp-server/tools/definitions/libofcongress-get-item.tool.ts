@@ -302,9 +302,7 @@ export const locGetItem = tool(TOOL_NAME, {
   }),
 
   enrichment: {
-    totalCount: z
-      .number()
-      .describe('Pages across all resources — mirrors output.page_total for agent reasoning.'),
+    totalCount: z.number().describe('Pages across all resources — mirrors page_total.'),
     effectivePageLimit: z
       .number()
       .optional()

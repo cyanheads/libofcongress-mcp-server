@@ -15,7 +15,7 @@ import {
 import { inlineText, lineText } from '@/mcp-server/tools/render-text.js';
 import { resolveDateRange, yearBound } from '@/services/loc-api/date-range.js';
 import { getLocApiService, LOC_MAX_PAGE_SIZE } from '@/services/loc-api/loc-api-service.js';
-import { foldDoubleQuotes } from '@/services/loc-api/loc-text.js';
+import { foldDoubleQuotes, trimFacetEdges } from '@/services/loc-api/loc-text.js';
 import {
   alternateAbbreviatedPlaceTerms,
   subjectFacetTerms,
@@ -43,7 +43,7 @@ const TOOL_NAME = 'libofcongress_search_items';
 export const locSearchItems = tool(TOOL_NAME, {
   title: 'Search LOC Items',
   description:
-    'Search the Library of Congress digital collections by keyword. Optionally filter by material format (photos, maps, newspapers, audio, etc.), date range, subject heading, geographic location, or contributor (a creator, photographer, author, or other credited name), or scope the search to a single curated collection with collection_slug. Returns item summaries with titles, dates, descriptions, LOC IDs, format tags, the contributors LOC credits, and (when available on items) page_total. Each result carries is_item: pass the id of a result where is_item is true to libofcongress_get_item for full metadata. Non-item resources include collections, exhibit and research-guide pages, newspaper pages, catalog.loc.gov records, and hdl.loc.gov finding aids. When page_url is present, pass it to libofcongress_get_newspaper_page, optionally using the search query as match; its item_id identifies the issue. A link_notice warns that a retired catalog URL no longer opens its record; otherwise follow a non-item url. Use libofcongress_search_subjects to find an LCSH heading for the subject filter. Set include_facets for subject_facets, location_facets, contributor_facets, format_facets, and date_facets. Format and date are separate distributions. Counts can overlap.',
+    'Search the Library of Congress digital collections by keyword. Optionally filter by material format (photos, maps, newspapers, audio, etc.), date range, subject heading, geographic location, or contributor (a creator, photographer, author, or other credited name), or scope the search to a single curated collection with collection_slug. Returns item summaries with titles, dates, descriptions, LOC IDs, format tags, the contributors LOC credits, and (when available on items) page_total. Each result carries is_item: pass the id of a result where is_item is true to libofcongress_get_item for full metadata. Non-item resources include collections, exhibit and research-guide pages, newspaper pages, catalog.loc.gov records, and hdl.loc.gov finding aids. When page_url is present, pass it to libofcongress_get_newspaper_page, optionally using a search term as match. Omit match when browsing with "*". The returned item_id identifies the issue. A link_notice warns that a retired catalog URL no longer opens its record; otherwise follow a non-item url. Use libofcongress_search_subjects to find an LCSH heading for the subject filter. Set include_facets for subject_facets, location_facets, contributor_facets, format_facets, and date_facets. Format and date are separate distributions. Counts can overlap.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   inputAliases: { q: 'query', keyword: 'query', keywords: 'query' },
   input: z.object({
@@ -175,7 +175,7 @@ export const locSearchItems = tool(TOOL_NAME, {
               .string()
               .optional()
               .describe(
-                'Recognized newspaper page URL: pass to libofcongress_get_newspaper_page as page_url, optionally with this search query as match. That tool returns item_id for the issue.',
+                'Recognized newspaper page URL: pass to libofcongress_get_newspaper_page as page_url, optionally with a search term as match. Omit match when browsing with "*". That tool returns item_id for the issue.',
               ),
             link_notice: z
               .string()
@@ -262,20 +262,14 @@ export const locSearchItems = tool(TOOL_NAME, {
       .describe('Applied LOC result order, including empty and out-of-range pages.'),
     effectiveQuery: z
       .string()
-      .describe(
-        'The query as submitted to the LOC API, after trimming and folding typographic double quotes to ASCII `"`.',
-      ),
+      .describe('The query after trimming and folding typographic double quotes to ASCII `"`.'),
     effectiveCollectionSlug: z
       .string()
       .optional()
       .describe(
         'The collection the search was scoped to, after trimming. Absent when the search covered all of LOC.',
       ),
-    totalCount: z
-      .number()
-      .describe(
-        'Total matching items across all pages — mirrors output.total for agent reasoning.',
-      ),
+    totalCount: z.number().describe('Total matching items across all pages — mirrors total.'),
     effectiveSubjectTerms: z
       .array(z.string())
       .optional()
@@ -398,7 +392,7 @@ export const locSearchItems = tool(TOOL_NAME, {
       });
     }
     const query = foldDoubleQuotes(input.query);
-    const subjectTerms = input.subject?.trim() ? subjectFacetTerms(input.subject) : undefined;
+    const derivedTerms = input.subject?.trim() ? subjectFacetTerms(input.subject) : undefined;
     const location = input.location?.trim() || undefined;
     const contributor = input.contributor?.trim() || undefined;
 
@@ -437,7 +431,7 @@ export const locSearchItems = tool(TOOL_NAME, {
           ...(input.format !== undefined && { format: input.format }),
           ...(collectionSlug !== undefined && { collectionSlug }),
           ...(range.dates !== undefined && { dates: range.dates }),
-          ...(subjectTerms !== undefined && { subjectTerms }),
+          ...(derivedTerms !== undefined && { subjectTerms: derivedTerms }),
           ...(location !== undefined && { location }),
           ...(contributor !== undefined && { contributor }),
           includeFacets: input.include_facets,
@@ -493,6 +487,8 @@ export const locSearchItems = tool(TOOL_NAME, {
     };
     const addNotice = noticeWriter(ctx);
 
+    // Match the wire order. Each derived term is a separate facet value.
+    const subjectTerms = derivedTerms?.map(trimFacetEdges);
     ctx.enrich.echo(query);
     ctx.enrich({ effectiveSort: input.sort });
     if (collectionSlug !== undefined) ctx.enrich({ effectiveCollectionSlug: collectionSlug });
@@ -553,8 +549,8 @@ export const locSearchItems = tool(TOOL_NAME, {
         (subjectTerms
           ? ` with subject terms ${subjectTerms.map((t) => `"${t}"`).join(' + ')}`
           : '') +
-        (location ? ` in location "${location}"` : '') +
-        (contributor ? ` with contributor "${contributor}"` : '');
+        (location ? ` in location "${trimFacetEdges(location)}"` : '') +
+        (contributor ? ` with contributor "${trimFacetEdges(contributor)}"` : '');
       // pages === 0 is the service's sentinel for a page LOC would not serve (a 404, or a 400
       // past the retrieval ceiling).
       if (pages === 0 && page > 1) {
@@ -655,7 +651,7 @@ export const locSearchItems = tool(TOOL_NAME, {
       }
       if (item.page_url) {
         lines.push(
-          '_Non-item newspaper page — not a libofcongress_get_item target; pass page_url to libofcongress_get_newspaper_page. Optionally use the search query as match. That tool returns item_id for the issue._',
+          '_Non-item newspaper page — not a libofcongress_get_item target; pass page_url to libofcongress_get_newspaper_page. Use a search term as match for passages or omit match when browsing. That tool returns item_id for the issue._',
         );
         lines.push(`**page_url:** ${item.page_url}`);
       } else if (!item.link_notice && item.is_item)

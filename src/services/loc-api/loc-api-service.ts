@@ -27,7 +27,7 @@ import {
 } from '@/services/http.js';
 import { daysInMonth } from './date-range.js';
 import { type ItemVolume, matchItemText } from './item-text-match.js';
-import { decodeText, foldDoubleQuotes, htmlToText } from './loc-text.js';
+import { decodeText, foldDoubleQuotes, htmlToText, trimFacetEdges } from './loc-text.js';
 import {
   lccnFromPermalink,
   newspaperIssueId,
@@ -62,6 +62,8 @@ import type {
 const LOC_BASE = 'https://www.loc.gov';
 
 type RequestPolicy = 'item' | 'page' | { allowStatus: number[] };
+
+type PageText = ({ text: string } & Pick<LocNewspaperPageDetail, 'omissions'>) | { miss: OcrMiss };
 
 /**
  * LOC serves search results only through roughly the first 100,000 matches. A deeper page
@@ -193,10 +195,10 @@ function parseJsonObject<T>(text: string): T {
 }
 
 /** The first value of a string-or-array field, decoded. */
-function extractFirstString(value: string | string[] | undefined): string | undefined {
+function extractFirstString(value: unknown): string | undefined {
   if (!value) return;
-  const first = Array.isArray(value) ? value[0] : value;
-  return first === undefined ? undefined : decodeText(first);
+  const first: unknown = Array.isArray(value) ? value[0] : value;
+  return typeof first === 'string' ? decodeText(first) : undefined;
 }
 
 /** Every value of a string-or-array field, decoded. */
@@ -528,12 +530,7 @@ export function facetSegment(
   value: string,
   toFacetValue: (term: string) => string = (term) => term,
 ): string {
-  const isEdge = (char: string | undefined) => char === '|' || char?.trim() === '';
-  let start = 0;
-  let end = value.length;
-  while (start < end && isEdge(value[start])) start += 1;
-  while (end > start && isEdge(value[end - 1])) end -= 1;
-  const term = value.slice(start, end);
+  const term = trimFacetEdges(value);
   if (term === '' || term.includes('|')) {
     throw validationError(
       `The ${field} value cannot contain "|", which the Library of Congress reads as a separator between filters.`,
@@ -1247,10 +1244,8 @@ export class LocApiService {
   /**
    * Search historical newspaper pages via the /newspapers/ endpoint.
    *
-   * `state`, `city`, `county`, `newspaperTitle`, `language`, and `ethnicPress` are ANDed into one
-   * `fa` value. With `includeFacets`, the request also asks for LOC's facet block (35–40 KB on
-   * this endpoint) and those six facets come back as LOC's top values — each value the form its
-   * filter accepts; without it, `facets` is absent.
+   * LOC ANDs all filters in one `fa` value. With `includeFacets`, LOC's facet block (35–40 KB)
+   * supplies top values for the six filters other than `lccn`.
    */
   async searchNewspapers(
     params: {
@@ -1263,6 +1258,8 @@ export class LocApiService {
       /** A county name as LOC's `location_county` facet indexes it, sent as given. */
       county?: string;
       newspaperTitle?: string;
+      /** Normalized newspaper control number. */
+      lccn?: string;
       /** A language name as LOC's `language` facet indexes it (e.g. "german"), sent as given. */
       language?: string;
       /** An ethnic press label as LOC's `subject_ethnicity` facet indexes it, sent as given. */
@@ -1304,6 +1301,7 @@ export class LocApiService {
     if (params.newspaperTitle) {
       fa.push(facetSegment('newspaper_title', 'partof_title', params.newspaperTitle));
     }
+    if (params.lccn) fa.push(facetSegment('lccn', 'number_lccn', params.lccn));
     if (params.language) fa.push(facetSegment('language', 'language', params.language));
     if (params.ethnicPress) {
       fa.push(facetSegment('ethnic_press', 'subject_ethnicity', params.ethnicPress));
@@ -1333,6 +1331,7 @@ export class LocApiService {
         const counties = extractStringArray(r.location_county);
         const languages = extractStringArray(r.language);
         const ethnicPress = extractStringArray(r.subject_ethnicity);
+        const lccn = extractFirstString(r.number_lccn);
         const date = extractFirstString(r.date);
         return {
           url: r.url ?? '',
@@ -1343,6 +1342,7 @@ export class LocApiService {
           ...(cities.length > 0 && { cities }),
           ...(counties.length > 0 && { counties }),
           ...(rawTitle && { newspaper_title: rawTitle }),
+          ...(lccn && { lccn }),
           ...(languages.length > 0 && { languages }),
           ...(ethnicPress.length > 0 && { ethnic_press: ethnicPress }),
         };
@@ -1407,6 +1407,7 @@ export class LocApiService {
     const itemTitle = extractFirstString(item.title);
     const states = extractStringArray(item.location_state);
     const placeOfPublication = extractFirstString(item.place_of_publication);
+    const lccn = extractFirstString(item.number_lccn);
     const edition = extractFirstString(item.number_edition);
     const segmentCount =
       typeof res.segment_count === 'number' &&
@@ -1447,6 +1448,7 @@ export class LocApiService {
       ...(itemId && { item_id: itemId }),
       ...(itemTitle && { item_title: itemTitle }),
       ...(title && { newspaper_title: title }),
+      ...(lccn && { lccn }),
       ...(date && { date }),
       ...(states.length > 0 && { states }),
       ...(placeOfPublication && { place_of_publication: placeOfPublication }),
@@ -1459,6 +1461,7 @@ export class LocApiService {
       ...(transcription && { text_scope: 'document' as const }),
       ...(attribution && { text_attribution: attribution }),
       ...('miss' in ocr && { ocrMiss: ocr.miss }),
+      ...('omissions' in ocr && { omissions: ocr.omissions }),
     };
   }
 
@@ -1472,7 +1475,7 @@ export class LocApiService {
     serviceUrl: string,
     ctx: Context,
     deadlineAt: number,
-  ): Promise<{ text: string } | { miss: OcrMiss }> {
+  ): Promise<PageText> {
     const fetched = await this.fetchTileBody(serviceUrl, ctx, deadlineAt, {
       label: 'OCR text',
       operation: 'loc-api-ocr-text',
@@ -1498,20 +1501,25 @@ export class LocApiService {
     fileUrl: string,
     ctx: Context,
     deadlineAt: number,
-  ): Promise<{ text: string } | { miss: OcrMiss }> {
+  ): Promise<PageText> {
     const fetched = await this.fetchTileBody(fileUrl, ctx, deadlineAt, {
       label: 'Transcription',
       operation: 'loc-api-transcription',
     });
     if ('miss' in fetched) return fetched;
-    const text = teiReadingText(fetched.body);
-    if (text === undefined) {
+    const reading = teiReadingText(fetched.body);
+    if (!reading) {
       ctx.log.warning('Transcription file is not a TEI transcription or does not parse', {
         bytes: fetched.body.length,
       });
       return { miss: 'unparseable' };
     }
-    return { text };
+    const { text, canceled, editorial } = reading;
+    if (!canceled && !editorial) return { text };
+    const source = new URL(fileUrl);
+    source.search = '';
+    source.hash = '';
+    return { text, omissions: { source: source.href, canceled, editorial } };
   }
 
   /**

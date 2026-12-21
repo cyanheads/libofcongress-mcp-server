@@ -75,8 +75,8 @@ function isNameStart(code: number): boolean {
 
 /** One open element on the stack. */
 interface OpenElement {
-  /** Whether this element's content is left out of the reading text. */
-  drops: boolean;
+  /** Inherited reason for excluding this subtree, if any. */
+  drop: 'canceled' | 'editorial' | 'other' | undefined;
   /** Whether this element sits in a `<text type="manuscript">`. */
   manuscript: boolean;
   name: string;
@@ -89,18 +89,26 @@ interface OpenElement {
  * after the root). The text is the `<body>`'s, per the table in this module's header, with
  * paragraphs separated by a blank line and `<lb/>` or `<speaker>` lines by a line break.
  */
-export function teiReadingText(xml: string): string | undefined {
+export function teiReadingText(xml: string) {
   const stack: OpenElement[] = [];
   let rootClosed = false;
   let bodyDepth = 0;
   let sawBody = false;
-  let dropDepth = 0;
+  const omitted = { canceled: false, editorial: false };
 
   /** Reading-text chunks, and the separator owed before the next one. */
   const chunks: string[] = [];
   let gap: '' | ' ' | '\n' | '\n\n' = '';
-  const reading = () => bodyDepth > 0 && dropDepth === 0;
-  const pushText = (text: string) => {
+  const reading = () => bodyDepth > 0 && !stack.at(-1)?.drop;
+  const pushText = (raw: string, literal = false) => {
+    if (!bodyDepth) return;
+    const drop = stack.at(-1)?.drop;
+    if (drop === 'other' || (drop && omitted[drop])) return;
+    const text = literal ? raw : decodeText(raw);
+    if (drop) {
+      if (text.trim()) omitted[drop] = true;
+      return;
+    }
     let i = 0;
     while (i < text.length) {
       if (isSpace(text.charCodeAt(i))) {
@@ -132,8 +140,8 @@ export function teiReadingText(xml: string): string | undefined {
       if (stack.length === 0) {
         // Only whitespace may stand outside the root element.
         for (let k = i; k < textEnd; k++) if (!isSpace(xml.charCodeAt(k))) return;
-      } else if (reading()) {
-        pushText(decodeText(xml.slice(i, textEnd)));
+      } else {
+        pushText(xml.slice(i, textEnd));
       }
     }
     if (lt === -1) break;
@@ -156,7 +164,7 @@ export function teiReadingText(xml: string): string | undefined {
       const end = xml.indexOf(']]>', lt + 9);
       if (end === -1) return;
       // CDATA is literal text: no reference in it is decoded.
-      if (reading()) pushText(xml.slice(lt + 9, end));
+      pushText(xml.slice(lt + 9, end), true);
       i = end + 3;
       continue;
     }
@@ -185,13 +193,13 @@ export function teiReadingText(xml: string): string | undefined {
       const name = xml.slice(lt + 2, k).toLowerCase();
       while (k < n && isSpace(xml.charCodeAt(k))) k++;
       if (xml.charCodeAt(k) !== 62 /* > */) return;
-      const open = stack.pop();
+      const open = stack.at(-1);
       if (open?.name !== name) return;
       if (reading()) {
         if (PARAGRAPH.has(name)) paragraphBreak();
         else if (name === 'speaker') lineBreak();
       }
-      if (open.drops) dropDepth--;
+      stack.pop();
       if (name === 'body') bodyDepth--;
       if (stack.length === 0) rootClosed = true;
       i = k + 1;
@@ -250,18 +258,21 @@ export function teiReadingText(xml: string): string | undefined {
     }
     const manuscript =
       name === 'text' ? textType === 'manuscript' : (stack.at(-1)?.manuscript ?? false);
-    const drops =
-      DROPPED.has(name) ||
-      (manuscript &&
-        (name === 'anchor' || (name === 'note' && anchored) || (name === 'hi' && rendOther)));
-    if (reading() && !drops) {
+    /** A cancellation inside an editor's note is part of the note. Markers and
+     * page metadata never count as wording, even inside an omitted span. */
+    let drop = stack.at(-1)?.drop;
+    if (DROPPED.has(name) || (manuscript && name === 'anchor')) drop = 'other';
+    else if (manuscript && !drop) {
+      if (name === 'note' && anchored) drop = bodyDepth ? 'editorial' : 'other';
+      else if (name === 'hi' && rendOther) drop = bodyDepth ? 'canceled' : 'other';
+    }
+    if (reading() && !drop) {
       if (name === 'lb' || name === 'item' || name === 'speaker') lineBreak();
       else if (name === 'hsep') gap ||= ' ';
       else if (PARAGRAPH.has(name)) paragraphBreak();
     }
     if (selfClosing) continue;
-    stack.push({ name, drops, manuscript });
-    if (drops) dropDepth++;
+    stack.push({ name, drop, manuscript });
     if (name === 'body') {
       bodyDepth++;
       sawBody = true;
@@ -269,5 +280,5 @@ export function teiReadingText(xml: string): string | undefined {
   }
 
   if (!rootClosed || !sawBody) return;
-  return chunks.join('');
+  return { text: chunks.join(''), ...omitted };
 }

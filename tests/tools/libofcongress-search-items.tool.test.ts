@@ -2300,6 +2300,33 @@ describe('locSearchItems', () => {
       expect(String(structured(oor).notice)).toContain('Page 4 is out of range');
     });
 
+    it('preserves each derived filter on the wire when trimming edge pipes (#122)', async () => {
+      const fetchSpy = serveByHost({
+        'www.loc.gov': { results: [], pagination: { of: 0, perpage: 25 } },
+      });
+      const result = await runToolContract(locSearchItems, {
+        query: '*',
+        subject: ' | Philadelphia, Pa.|--|Women’s rights| ',
+        location: '|Pennsylvania |',
+        contributor: ' |Lange, Dorothea|',
+      });
+      expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('fa')).toBe(
+        'subject:philadelphia, pa.|subject:women’s rights|location:Pennsylvania|contributor:Lange, Dorothea',
+      );
+      expect(structured(result).total).toBe(0);
+      expect(structured(result).effectiveSubjectTerms).toEqual([
+        'philadelphia, pa.',
+        'women’s rights',
+      ]);
+      const notice = String(structured(result).notice);
+      expect(notice).toContain('Search "philadelphia, pa" separately');
+      expect(notice).toContain(`Also search "women's rights" separately`);
+      expect(notice).toContain(
+        'with subject terms "philadelphia, pa." + "women’s rights" in location "Pennsylvania" with contributor "Lange, Dorothea"',
+      );
+      expect(renderedContentText(result)).toContain(notice);
+    });
+
     it('emits unique abbreviated-place alternate forms without altering fa or effectiveSubjectTerms (#116)', async () => {
       const fetchSpy = serveByHost({
         'www.loc.gov': JSON.parse(makeSearchResponse()) as unknown,

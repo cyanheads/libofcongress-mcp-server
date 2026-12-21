@@ -42,6 +42,7 @@ export type RawLocSearchResult = {
    * bilingual newspaper page lists each.
    */
   language?: string[];
+  number_lccn?: unknown;
   /** Canonical publication title for Chronicling America results (e.g. "The Evening World") */
   partof_title?: string[];
   /** Hierarchy of containing collections/publications */
@@ -252,6 +253,7 @@ export type RawLocNewspaperPageResponse = {
      * diary,", or "New-York tribune (New York [N.Y.]), April 16, 1912" for a newspaper issue).
      */
     title?: string | string[];
+    number_lccn?: unknown;
     /** Display-cased title (e.g. ["Southern Christian advocate"]). */
     newspaper_title?: string[];
     /** Lowercased title with place and run (e.g. ["southern christian advocate (charleston, s.c.) 1837-1948"]). */
@@ -472,6 +474,7 @@ export type LocNewspaperPage = {
   /** Every county in LOC's location_county facet, in LOC order. Absent when LOC sends none. */
   counties?: string[];
   newspaper_title?: string;
+  lccn?: string;
   /** Every language LOC tags the page with, in LOC order. Absent when LOC sends none. */
   languages?: string[];
   /** Every ethnic press value in LOC's subject_ethnicity facet, in LOC order. Absent when LOC sends none. */
@@ -501,6 +504,7 @@ export type LocNewspaperPageDetail = {
   item_id?: string;
   /** Title of that item, decoded — the issue, book, or manuscript title. */
   item_title?: string;
+  lccn?: string;
   newspaper_title?: string;
   date?: string;
   /** Every state in LOC's location_state facet, in LOC order. Absent when LOC sends none. */
@@ -519,6 +523,8 @@ export type LocNewspaperPageDetail = {
   text_scope?: 'page' | 'document';
   /** Who transcribed a `document`-scope text, decoded. Absent when LOC names no one. */
   text_attribution?: string;
+  /** Internal evidence for the document notice, present only for substantive omissions. */
+  omissions?: { source: string; canceled: boolean; editorial: boolean };
 };
 
 /** Normalized collection record */

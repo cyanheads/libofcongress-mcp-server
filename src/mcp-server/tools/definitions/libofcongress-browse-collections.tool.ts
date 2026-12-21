@@ -91,9 +91,7 @@ export const locBrowseCollections = tool(TOOL_NAME, {
   // No effectiveQuery: query is optional (browse-all default) so the echo is N/A when absent.
   // Keys are disjoint from output (total vs totalCount).
   enrichment: {
-    totalCount: z
-      .number()
-      .describe('Total matching collections — mirrors output.total for agent reasoning.'),
+    totalCount: z.number().describe('Total matching collections — mirrors total.'),
     effectiveLimit: z
       .number()
       .optional()

@@ -65,7 +65,7 @@ function sliceText(text: string, offset: number, limit: number | undefined) {
 export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
   title: 'Get Newspaper Page',
   description:
-    'Read one LOC newspaper page, a book or manuscript page, or an oral-history transcript. Get the full text by default, read in parts with text_offset and text_limit, or find passages with match. Newspaper pages include the title, issue date, place of publication, indexed states, and edition. Every page includes its sequence, page count, item_title and item_id when available. Pass item_id to libofcongress_get_item to list every page of the item. Pass the url field from a libofcongress_search_newspapers result, or a pages[].page_url from libofcongress_get_item (has_text true, or any page — or the resource url when unpaged — of a resource with has_transcription true), or a Chronicling America page link (…/ed-N/seq-M/) — do not construct this URL manually. A dense newspaper page runs to 50,000 characters, and the transcription of a long pamphlet or oral history past 120,000–200,000: to find the article a search hit on, or one passage of a long document, pass the search query as match and read the passages around it rather than the whole text. The text is OCR, or for some manuscripts a volunteer transcription; for manuscripts, printed pamphlets, and oral-history transcripts LOC stored as one document (the Lincoln papers, Civil Rights History Project, and Veterans History Project among them), it is that transcription of the whole document, the same on every page of it (text_scope "document", credited in text_attribution when LOC names a transcriber); a manuscript\'s comes without the editors\' notes or the wording the writer canceled. OCR quality varies by digitization batch and era, and 19th-century and degraded materials may contain fragmented text, garbled words, and line-break artifacts that are surfaced as-is. When a page exists but has no digitized text, ocr_available is false and ocr_text is empty — this is a data property, not an error.',
+    'Read one LOC newspaper page, a book or manuscript page, or an oral-history transcript. Get the full text by default, read in parts with text_offset and text_limit, or find passages with match. Newspaper pages include the title, issue date, place of publication, indexed states, and edition. Every page includes its sequence, page count, item_title, item_id and catalog LCCN when available. Pass item_id to libofcongress_get_item to list every page of the item. Pass the url field from a libofcongress_search_newspapers result, or a pages[].page_url from libofcongress_get_item (has_text true, or any page — or the resource url when unpaged — of a resource with has_transcription true), or a Chronicling America page link (…/ed-N/seq-M/) — do not construct this URL manually. A dense newspaper page runs to 50,000 characters, and the transcription of a long pamphlet or oral history past 120,000–200,000: to find the article a search hit on, or one passage of a long document, pass a search term as match and read the passages around it. Omit match when browsing with query "*". The text is OCR, or for some manuscripts a volunteer transcription; for manuscripts, printed pamphlets, and oral-history transcripts LOC stored as one document (the Lincoln papers, Civil Rights History Project, and Veterans History Project among them), it is that transcription of the whole document, the same on every page of it (text_scope "document", credited in text_attribution when LOC names a transcriber); a manuscript\'s comes without the editors\' notes or the wording the writer canceled. OCR quality varies by digitization batch and era, and 19th-century and degraded materials may contain fragmented text, garbled words, and line-break artifacts that are surfaced as-is. When a page exists but has no digitized text, ocr_available is false and ocr_text is empty — this is a data property, not an error.',
   annotations: { readOnlyHint: true, openWorldHint: true },
   inputAliases: { url: 'page_url' },
   input: z.object({
@@ -93,7 +93,7 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
       .max(200)
       .optional()
       .describe(
-        'Find passages around any word or double-quoted phrase (e.g., "the titanic" iceberg); ASCII and typographic double quotes both delimit phrases. For newspapers, pass the query you gave libofcongress_search_newspapers. The q= in a result URL is ignored. Terms match literal substrings case-insensitively, folding typographic quotes, apostrophes, and dashes to ASCII, NFC-normalizing match, and treating whitespace runs as one space; returned passages keep the original text. OCR misreads are not repaired. With match, ocr_text is empty and match_count counts every occurrence. Use match_offset and match_limit to page through passages. Omit match to read the whole text or a slice. Up to 200 characters. Blank is ignored. A nonblank match must contain a word or a nonempty phrase.',
+        'Find passages around any word or double-quoted phrase (e.g., "the titanic" iceberg); ASCII and typographic double quotes both delimit phrases. For newspapers, pass search terms from libofcongress_search_newspapers. Omit match when browsing with query "*" because match treats "*" as a literal asterisk. The q= in a result URL is ignored. Terms match literal substrings case-insensitively, folding typographic quotes, apostrophes, and dashes to ASCII, NFC-normalizing match, and treating whitespace runs as one space; returned passages keep the original text. OCR misreads are not repaired. With match, ocr_text is empty and match_count counts every occurrence. Use match_offset and match_limit to page through passages. Omit match to read the whole text or a slice. Up to 200 characters. Blank is ignored. A nonblank match must contain a word or a nonempty phrase.',
       ),
     match_offset: z
       .int()
@@ -127,6 +127,12 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
       .optional()
       .describe(
         'Title of the item this page belongs to, on every page type: the book or manuscript title, or for a newspaper page the issue title with place and date (e.g., "New-York tribune (New York [N.Y.]), April 16, 1912"). Absent when LOC gives none.',
+      ),
+    lccn: z
+      .string()
+      .optional()
+      .describe(
+        'First Library of Congress Control Number for the catalog record, when available. On a newspaper page, use it as lccn in libofcongress_search_newspapers. On other pages it can identify a book or manuscript.',
       ),
     newspaper_title: z
       .string()
@@ -224,7 +230,7 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
       .string()
       .optional()
       .describe(
-        "Explains an unavailable text service or transcription file (retry), unreadable text (retrying will not help), or blank text, including LOC's [NO TEXT AVAILABLE FOR THIS PAGE] placeholder. Also identifies the default page for a multi-page resource, including image-only resources. With match and readable text, explains no matches, a past-end match_offset or how to continue when more passages follow.",
+        "Explains an unavailable text service or transcription file (retry), unreadable text (retrying will not help), or blank text, including LOC's [NO TEXT AVAILABLE FOR THIS PAGE] placeholder. Identifies the default page for a multi-page resource, including image-only resources. Names omitted manuscript material and its source TEI. Gives the valid text_offset range for an empty slice of nonempty text. With match and readable text, explains no matches, a past-end match_offset or how to continue when more passages follow.",
       ),
   },
 
@@ -349,7 +355,7 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
     // ocr_available true with empty page text is ambiguous in structuredContent alone, so the reason
     // goes out as a notice reaching both surfaces (#31). It keys on the fetched text: under match,
     // the returned ocr_text is empty on every page.
-    const { ocrMiss, ...page } = fetched;
+    const { ocrMiss, omissions, ...page } = fetched;
     const addNotice = noticeWriter(ctx);
     if (page.segment_count !== undefined && page.segment_count > 1 && !pageUrl.includes('?')) {
       addNotice(
@@ -363,11 +369,26 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
     }
 
     if (ocrMiss) return page;
+    if (omissions) {
+      const material = [
+        omissions.canceled && 'canceled wording',
+        omissions.editorial && 'editorial notes',
+      ]
+        .filter(Boolean)
+        .join(' and ');
+      addNotice(
+        `The reading text of this manuscript omits ${material}. See the source TEI at ${omissions.source}`,
+      );
+    }
     if (slice && page.ocr_available) {
-      return {
-        ...page,
-        ...sliceText(page.ocr_text, input.text_offset ?? 0, input.text_limit),
-      };
+      const offset = input.text_offset ?? 0;
+      const part = sliceText(page.ocr_text, offset, input.text_limit);
+      if (part.text_total > 0 && offset >= part.text_total) {
+        addNotice(
+          `text_offset ${offset} reaches or exceeds the text length of ${part.text_total} Unicode code points. Use a text_offset from 0 to ${part.text_total - 1}.`,
+        );
+      }
+      return { ...page, ...part };
     }
     if (!match) return page;
     // A page without text keeps only its text-state notice above; these two need text to scan.
@@ -404,6 +425,7 @@ export const locGetNewspaperPage = tool('libofcongress_get_newspaper_page', {
     if (heading) lines.push(`# ${inlineText(heading)}`);
     lines.push(`**URL:** ${result.page_url}`);
     if (result.item_id) lines.push(`**Item ID:** ${result.item_id}`);
+    if (result.lccn) lines.push(`**LCCN:** ${inlineText(result.lccn)}`);
     if (result.item_title && result.item_title !== heading)
       lines.push(`**Item title:** ${inlineText(result.item_title)}`);
     if (result.date) lines.push(`**Date:** ${inlineText(result.date)}`);

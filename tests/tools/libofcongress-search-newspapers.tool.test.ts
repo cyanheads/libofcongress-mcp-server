@@ -427,12 +427,134 @@ describe('locSearchNewspapers', () => {
     expect(title).toContain('"new-york tribune (new york [n.y.]) 1866-1924"');
   });
 
-  it('calls the excerpt the page opening and points to match on get_newspaper_page (#73)', () => {
+  it('passes the browse wildcard through with location and date filters (#126)', async () => {
+    const fetchSpy = mockFetch(makeNewspaperSearchResponse());
+    vi.stubGlobal('fetch', fetchSpy);
+    const result = await runToolContract(locSearchNewspapers, {
+      query: ' * ',
+      state: '| WA |',
+      city: 'pullman|',
+      date_start: 1908,
+      date_end: 1909,
+    });
+    expect(sentFacets(fetchSpy)).toBe('location_state:washington|location_city:pullman');
+    expect(sentDates(fetchSpy)).toBe('1908/1909');
+    expect(new URL(String(fetchSpy.mock.calls[0]![0])).searchParams.get('q')).toBe('*');
+    expect(structured(result).effectiveQuery).toBe('*');
+    expect(renderedContentText(result)).toContain('*');
+  });
+
+  it('distinguishes browsing from literal passage search and describes the opening excerpt (#73, #126)', () => {
+    expect(locSearchNewspapers.description).toMatch(/"\*".*browse/i);
+    expect(locSearchNewspapers.input.shape.query.description).toMatch(/"\*".*browse/i);
     expect(locSearchNewspapers.description).toMatch(
-      /first lines, not the text around the match.*libofcongress_get_newspaper_page.*this query as its match/,
+      /first lines, not the text around the match.*libofcongress_get_newspaper_page.*search term as match/,
     );
+    expect(locSearchNewspapers.description).toMatch(/omit match.*literal asterisk/i);
     const row = locSearchNewspapers.output.shape.items.element.shape.description;
     expect(String(row.description)).toMatch(/^Opening of the page's OCR text.*as match/);
+  });
+
+  describe('newspaper control numbers (#123)', () => {
+    it('combines a printed LCCN with every facet and reports only identifiers LOC supplies', async () => {
+      const title = 'pullman herald (pullman, w.t. [wash.]) 1888-1989';
+      const url = 'https://www.loc.gov/resource/sn88085488/1909-12-31/ed-1/';
+      const spy = mockFetch(
+        makeNewspaperSearchResponse({
+          results: [
+            { url: `${url}?sp=1`, number_lccn: ['sn88085488', '02007458'], partof_title: [title] },
+            { url: `${url}?sp=2` },
+          ],
+        }),
+      );
+      vi.stubGlobal('fetch', spy);
+      const result = await runToolContract(locSearchNewspapers, {
+        query: '*',
+        state: 'WA',
+        city: 'pullman',
+        county: 'whitman',
+        newspaper_title: title,
+        lccn: ' SN 88-085488 ',
+        language: 'english',
+        ethnic_press: 'german',
+      });
+      expect(sentFacets(spy)).toBe(
+        `location_state:washington|location_city:pullman|location_county:whitman|partof_title:${title}|number_lccn:sn88085488|language:english|subject_ethnicity:german`,
+      );
+      expect(spy).toHaveBeenCalledTimes(1);
+      const rows = structured(result).items;
+      expect(rows).toMatchObject([
+        { lccn: 'sn88085488', newspaper_title: title },
+        { url: `${url}?sp=2` },
+      ]);
+      expect(rows).not.toHaveProperty('1.lccn');
+      expect(contentText(result).match(/\*\*LCCN:\*\* .+/g)).toEqual(['**LCCN:** sn88085488']);
+    });
+
+    it('keeps a row when the first control number is missing and never substitutes a later value', async () => {
+      const url = 'https://www.loc.gov/resource/amed.123/?sp=1';
+      serveByHost({
+        'www.loc.gov': {
+          results: [{ url, number_lccn: [null, '2018212596'] }],
+          pagination: { of: 1 },
+        },
+      });
+      const result = await runToolContract(locSearchNewspapers, { query: '*' });
+      expect(structured(result).items).toMatchObject([{ url }]);
+      expect(structured(result).items).not.toHaveProperty('0.lccn');
+      expect(contentText(result)).not.toContain('**LCCN:**');
+    });
+
+    it.each(['', '  ', '!!', 'sn88-1234567', '|sn88085488', 'sn88--12', 'abc2001000001'])(
+      'rejects %j before a request',
+      async (lccn) => {
+        const spy = vi.fn();
+        vi.stubGlobal('fetch', spy);
+        const result = await runToolContract(locSearchNewspapers, { query: '*', lccn });
+        expect(wireError(result)).toMatchObject({
+          code: JsonRpcErrorCode.ValidationError,
+          data: {
+            reason: 'invalid_lccn',
+            field: 'lccn',
+            retryable: false,
+            recovery: { hint: expect.stringContaining('sn88085488') },
+          },
+        });
+        expect(contentText(result)).toContain('sn88085488');
+        expect(spy).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([1, 9])(
+      'echoes the normalized LCCN and conflicting title on empty page %i',
+      async (page) => {
+        const spy = mockFetch(makeNewspaperSearchResponse({ results: [] }), page === 1 ? 200 : 404);
+        vi.stubGlobal('fetch', spy);
+        const result = await runToolContract(locSearchNewspapers, {
+          query: '*',
+          lccn: 'sn 88-85488',
+          newspaper_title: 'the seattle star (seattle, wash.) 1899-1947',
+          page,
+        });
+        expect(structured(result).items).toEqual([]);
+        const notice = String(structured(result).notice);
+        expect(notice).toContain('lccn "sn88085488"');
+        expect(notice).toContain('newspaper_title "the seattle star');
+        expect(notice).toContain(page === 1 ? 'removing the lccn filter' : 'out of range');
+        expect(renderedContentText(result)).toContain(notice);
+      },
+    );
+
+    it('preserves incomplete_results for a partial empty LCCN search', async () => {
+      const spy = mockFetch(FLU_1918_10_18_PARTIAL_EMPTY);
+      vi.stubGlobal('fetch', spy);
+      const result = await runToolContract(locSearchNewspapers, { query: '*', lccn: '2018212596' });
+      expect(sentFacets(spy)).toBe('number_lccn:2018212596');
+      expect(wireError(result).data).toMatchObject({
+        reason: 'incomplete_results',
+        retryable: true,
+      });
+    });
   });
 
   describe('language filter and facets (#91)', () => {
@@ -1430,6 +1552,49 @@ describe('locSearchNewspapers', () => {
         expect(renderedContentText(result)).toContain(notice);
       },
     );
+
+    it.each([
+      ['cook|', 'cook', 'cook county'],
+      [' | cook county | ', 'cook county', 'cook'],
+    ])(
+      'suggests a usable alternate for %s on both surfaces (#122)',
+      async (value, county, alternate) => {
+        const spy = mockFetch(makeNewspaperSearchResponse({ results: [] }));
+        vi.stubGlobal('fetch', spy);
+        const result = await runToolContract(locSearchNewspapers, {
+          query: 'titanic',
+          county: value,
+        });
+        expect(sentFacets(spy)).toBe(`location_county:${county}`);
+        const notice = String(structured(result).notice);
+        expect(notice).toContain(`in county "${county}"`);
+        expect(notice).toContain(`try "${alternate}"`);
+        expect(renderedContentText(result)).toContain(notice);
+      },
+    );
+
+    it('echoes each applied facet without edge pipes on an out-of-range page (#122)', async () => {
+      const spy = mockFetch('{}', 404);
+      vi.stubGlobal('fetch', spy);
+      const result = await runToolContract(locSearchNewspapers, {
+        query: '*',
+        page: 9,
+        state: '| WA |',
+        city: ' |pullman',
+        county: 'whitman|',
+        newspaper_title: '|the herald|',
+        language: 'english |',
+        ethnic_press: '|german |',
+      });
+      expect(sentFacets(spy)).toBe(
+        'location_state:washington|location_city:pullman|location_county:whitman|partof_title:the herald|language:english|subject_ethnicity:german',
+      );
+      const notice = String(structured(result).notice);
+      expect(notice).toContain(
+        'Page 9 is out of range for "*" in state "WA" in city "pullman" in county "whitman" with newspaper_title "the herald" in language "english" with ethnic_press "german".',
+      );
+      expect(renderedContentText(result)).toContain(notice);
+    });
 
     it('echoes trimmed city, county, and ethnic_press in out-of-range notices and omits blank state', async () => {
       vi.stubGlobal(

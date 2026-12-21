@@ -106,7 +106,7 @@ export const locSearchSubjects = tool(TOOL_NAME, {
     effectiveQuery: z
       .string()
       .describe(
-        'The query as submitted to the id.loc.gov subject suggest endpoint, after trimming and normalizing typographic exclusion dashes before a word to ASCII "-".',
+        'The query after trimming and normalizing typographic exclusion dashes before a word to ASCII "-".',
       ),
     truncated: z
       .boolean()

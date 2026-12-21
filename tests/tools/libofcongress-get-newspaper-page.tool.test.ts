@@ -236,7 +236,12 @@ describe('locGetNewspaperPage upstream text (#65)', () => {
         });
         const sc = structured(result);
         expect(sc).toMatchObject({ ocr_text: expected, text_total: 3 });
-        expect(sc).not.toHaveProperty('notice');
+        if (expected) expect(sc).not.toHaveProperty('notice');
+        else {
+          const notice = `text_offset ${args.text_offset} reaches or exceeds the text length of 3 Unicode code points. Use a text_offset from 0 to 2.`;
+          expect(sc.notice).toBe(notice);
+          expect(renderedContentText(result)).toContain(notice);
+        }
         expect(sc).not.toHaveProperty('next_offset');
         expect(contentText(result)).toContain('**Text total:** 3');
         expect(contentText(result)).not.toMatch(/blank|Next offset/);
@@ -356,6 +361,36 @@ describe('locGetNewspaperPage', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['sn88085488', 'sn88085488/1909-12-31/ed-1'],
+    ['02007458', 'rbaapc.16100'],
+    ['mm77093930', 'mss93930.mss93930-001'],
+  ])(
+    'returns the first catalog LCCN %s independently of the resource path (#123)',
+    async (lccn, path) => {
+      serveByHost({
+        'www.loc.gov': {
+          item: { number_lccn: [lccn, '2018212596'] },
+          resource: { segment_count: 8 },
+        },
+      });
+      const result = await runToolContract(locGetNewspaperPage, {
+        page_url: `https://www.loc.gov/resource/${path}/?sp=1`,
+      });
+      expect(structured(result).lccn).toBe(lccn);
+      expect(contentText(result)).toContain(`**LCCN:** ${lccn}\n`);
+      expect(contentText(result)).not.toContain('2018212596');
+    },
+  );
+
+  it('leaves a missing LCCN absent even for an issue URL (#123)', async () => {
+    serveByHost({ 'www.loc.gov': { item: {}, resource: { segment_count: 8 } } });
+    const result = await runToolContract(locGetNewspaperPage, { page_url: PAGE_URL });
+    expect(structured(result).item_id).toBe('sn84026749/1900-01-01/ed-1');
+    expect(structured(result)).not.toHaveProperty('lccn');
+    expect(contentText(result)).not.toContain('**LCCN:**');
   });
 
   it('returns page metadata and OCR text when fulltext_service is present', async () => {
@@ -1280,9 +1315,11 @@ describe('locGetNewspaperPage', () => {
       });
 
       it('names match in the tool description and points the search description at it', () => {
-        expect(locGetNewspaperPage.description).toMatch(/pass the search query as match/);
+        expect(locGetNewspaperPage.description).toMatch(
+          /pass a search term as match.*Omit match when browsing/,
+        );
         expect(String(locGetNewspaperPage.input.shape.match.description)).toMatch(
-          /pass the query you gave libofcongress_search_newspapers/,
+          /pass search terms from libofcongress_search_newspapers.*literal asterisk/,
         );
       });
     });
@@ -1291,6 +1328,8 @@ describe('locGetNewspaperPage', () => {
   describe('document transcriptions in resource.fulltext_file (#90)', () => {
     const GETTYSBURG = 'https://www.loc.gov/resource/mal.4356500/';
     const GETTYSBURG_FILE = GETTYSBURG_NICOLAY_PAGE_1.resource.fulltext_file;
+    const omissions = (url: string) =>
+      `The reading text of this manuscript omits canceled wording and editorial notes. See the source TEI at ${url}`;
     const KNOX_COLLEGE =
       'Transcribed and annotated by the Lincoln Studies Center, Knox College. Galesburg, Illinois.';
     const RETRY_NOTICE =
@@ -1337,7 +1376,7 @@ describe('locGetNewspaperPage', () => {
         text_scope: 'document',
         text_attribution: KNOX_COLLEGE,
       });
-      expect(sc1).not.toHaveProperty('notice');
+      expect(sc1.notice).toBe(omissions(GETTYSBURG_FILE));
       const text = String(sc1.ocr_text);
       expect(text).toContain(
         'Four score and seven years ago our fathers brought forth, upon this continent, a new nation',
@@ -1360,9 +1399,67 @@ describe('locGetNewspaperPage', () => {
       });
       const rendered = (sp: number) =>
         `# Abraham Lincoln papers: Series 3. General Correspondence. 1837-1897: Abraham Lincoln, \\[November 1863\\] (Gettysburg Address: Nicolay Copy)\n**URL:** ${GETTYSBURG}?sp=${sp}\n**Item ID:** mal4356500\n**Sequence:** ${sp} of 4\n**OCR available:** Yes\n**Text scope:** document (a transcription of the whole document, the same on every page)\n**Text attribution:** ${KNOX_COLLEGE}\n\n${fencedText(text)}`;
-      expect(contentText(page1)).toBe(rendered(1));
-      expect(contentText(page3)).toBe(rendered(3));
+      expect(contentText(page1)).toBe(`${rendered(1)}\n\n\n> ${omissions(GETTYSBURG_FILE)}`);
+      expect(contentText(page3)).toBe(`${rendered(3)}\n\n\n> ${omissions(GETTYSBURG_FILE)}`);
       expect(tileRequests(spy)).toEqual([GETTYSBURG_FILE, GETTYSBURG_FILE]);
+    });
+
+    it.each([
+      ['<hi rend="other">draft</hi>', 'canceled wording'],
+      ['<note anchor.ids="a"><p>note</p></note>', 'editorial notes'],
+    ])(
+      'names only the material omitted from %s and keeps query data private',
+      async (span, category) => {
+        serveDocument(
+          {
+            resource: { fulltext: `${GETTYSBURG_FILE}?key=private#fragment` },
+          },
+          tileFile(`<tei2><text type="manuscript"><body><p>Read${span}</p></body></text></tei2>`),
+        );
+        const result = await runToolContract(locGetNewspaperPage, { page_url: GETTYSBURG });
+        const notice = `The reading text of this manuscript omits ${category}. See the source TEI at ${GETTYSBURG_FILE}`;
+        expect(structured(result)).toMatchObject({ ocr_text: 'Read', notice });
+        expect(renderedContentText(result)).toContain(notice);
+        expect(contentText(result)).not.toContain('private');
+      },
+    );
+
+    it('keeps handwritten notes and ignores markers without substantive omissions', async () => {
+      serveDocument(
+        GETTYSBURG_NICOLAY_PAGE_1,
+        tileFile(
+          '<tei2><text type="manuscript"><body><note>Read</note><anchor>1</anchor><hi rend="other"> </hi></body></text></tei2>',
+        ),
+      );
+      const result = await runToolContract(locGetNewspaperPage, { page_url: `${GETTYSBURG}?sp=1` });
+      expect(structured(result).ocr_text).toBe('Read');
+      expect(structured(result)).not.toHaveProperty('notice');
+      expect(contentText(result)).not.toContain('source TEI');
+    });
+
+    it('keeps offsets and matching relative to the reading text even on a bare resource', async () => {
+      serveDocument(GETTYSBURG_NICOLAY_PAGE_1, tileFile(GETTYSBURG_NICOLAY_TEI));
+      const sliced = await runToolContract(locGetNewspaperPage, {
+        page_url: GETTYSBURG,
+        text_offset: 999999,
+        text_limit: 100,
+      });
+      const matched = await runToolContract(locGetNewspaperPage, {
+        page_url: GETTYSBURG,
+        match: '"to stand here"',
+      });
+      expect(structured(sliced)).toMatchObject({ ocr_text: '', text_total: 1430 });
+      expect(structured(sliced).notice).toContain(
+        'text_offset 999999 reaches or exceeds the text length of 1430 Unicode code points. Use a text_offset from 0 to 1429.',
+      );
+      expect(structured(sliced)).not.toHaveProperty('next_offset');
+      expect(structured(matched)).toMatchObject({ match_count: 0, matches: [] });
+      expect(structured(matched).notice).toContain("Nothing in this document's transcription");
+      for (const result of [sliced, matched]) {
+        expect(structured(result).notice).toContain('Showing page 1 of 4');
+        expect(structured(result).notice).toContain(omissions(GETTYSBURG_FILE));
+        expect(renderedContentText(result)).toContain(structured(result).notice);
+      }
     });
 
     it('slices the reading text and keeps its attribution and scope', async () => {
@@ -1375,6 +1472,7 @@ describe('locGetNewspaperPage', () => {
       });
       expect(structured(result)).toMatchObject({
         ocr_text: 'Lincoln',
+        notice: omissions(GETTYSBURG_FILE),
         text_total: 1430,
         next_offset: 15,
         text_scope: 'document',
@@ -1505,6 +1603,7 @@ describe('locGetNewspaperPage', () => {
 
     describe('match over the largest transcription found (mal0773800)', () => {
       const FIRST_INAUGURAL = 'https://www.loc.gov/resource/mal.0773800/?sp=1';
+      const omitted = omissions(FIRST_INAUGURAL_PAGE_1.resource.fulltext_file);
       const CUT_NOTICE =
         'More passages follow. Pass next_match_offset (10) as match_offset with the same page_url and match. match_count counts every occurrence in the document.';
       const NO_MATCH_NOTICE =
@@ -1545,7 +1644,7 @@ describe('locGetNewspaperPage', () => {
         });
       }
 
-      it('returns the one passage around a rare word, with no notice', async () => {
+      it('returns the one passage around a rare word with only the omission notice', async () => {
         serveDocument(FIRST_INAUGURAL_PAGE_1, tileFile(FIRST_INAUGURAL_TEI));
         const document = await wholeText();
 
@@ -1556,7 +1655,8 @@ describe('locGetNewspaperPage', () => {
 
         const sc = structured(result);
         expect(sc).toMatchObject({ ocr_text: '', match_count: 1, text_scope: 'document' });
-        expect(sc).not.toHaveProperty('notice');
+        expect(sc.notice).toBe(omitted);
+        expect(renderedContentText(result)).toContain(omitted);
         expect(sc.matches).toHaveLength(1);
         expect((sc.matches as string[])[0]).toContain(
           'The mystic chords of memory, streching from every battlefield, and patriot grave',
@@ -1575,7 +1675,11 @@ describe('locGetNewspaperPage', () => {
 
         // "the" 360, "of" 152, "union" 21, "people" 20: literal, case-insensitive, inside words too.
         const sc = structured(result);
-        expect(sc).toMatchObject({ ocr_text: '', match_count: 553, notice: CUT_NOTICE });
+        expect(sc).toMatchObject({
+          ocr_text: '',
+          match_count: 553,
+          notice: `${omitted} ${CUT_NOTICE}`,
+        });
         expect(sc.matches).toHaveLength(10);
         expectPassageBounds(result, document, ['the', 'people', 'of', 'union']);
         expect(renderedContentText(result)).toContain(CUT_NOTICE);
@@ -1595,7 +1699,7 @@ describe('locGetNewspaperPage', () => {
           matches: [],
           match_count: 0,
           text_scope: 'document',
-          notice: NO_MATCH_NOTICE,
+          notice: `${omitted} ${NO_MATCH_NOTICE}`,
         });
         expect(contentText(result)).toContain(NO_MATCH_NOTICE);
       });
@@ -1626,7 +1730,7 @@ describe('locGetNewspaperPage', () => {
           seen.push(...passages);
           if (seen.length === all.length) {
             expect(sc).not.toHaveProperty('next_match_offset');
-            expect(sc).not.toHaveProperty('notice');
+            expect(sc.notice).toBe(omitted);
             break;
           }
           expect(sc.next_match_offset).toBe(seen.length);
